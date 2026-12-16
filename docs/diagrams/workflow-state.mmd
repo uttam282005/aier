@@ -1,0 +1,17 @@
+stateDiagram-v2
+    [*] --> Intake: Issue delegated
+    Intake --> Active: Eligible with accepted scope
+    Intake --> Suspended: Clarification or access needed
+    Intake --> Redirected: Out of pilot scope
+    Active --> Active: Attempt, feedback, or blocker update
+    Active --> Suspended: Pause, takeover, or budget reached
+    Suspended --> Intake: Intake blocker cleared
+    Suspended --> Active: Authorized handback or blocker cleared
+    Intake --> Cancelled: Authorized cancellation
+    Active --> Cancelled: Authorized cancellation
+    Suspended --> Cancelled: Authorized cancellation
+    Active --> Completing: Every required PR observed merged
+    Completing --> Completing: Reconcile final Linear actions
+    Completing --> Active: Scope changes before completion dispatch
+    Completing --> Completed: Final Linear actions confirmed
+    Completed --> Intake: Explicit redelegation of reopened work

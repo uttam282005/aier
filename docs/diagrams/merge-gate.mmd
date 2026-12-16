@@ -1,0 +1,20 @@
+flowchart TD
+    Start["Reevaluate required pull request"] --> Ownership{"Agent owns the PR?"}
+    Ownership -->|Human owned| Observe["Observe only<br/>Track required merge"]
+    Ownership -->|Agent owned| Control{"Workflow allows merge dispatch?"}
+    Control -->|No| Wait["Keep blocker or handle takeover"]
+    Control -->|Yes| Predecessors{"Required predecessors merged?"}
+    Predecessors -->|No| Wait
+    Predecessors -->|Yes| Verify{"Current head and base context<br/>match verified change?"}
+    Verify -->|No| Refresh["Refresh revision and verification"]
+    Verify -->|Yes| Policy{"Required Linear decisions recorded<br/>and GitHub permits merge or enqueue?"}
+    Policy -->|No| Wait
+    Policy -->|Yes| Dispatch["Record action, then request merge<br/>with expected head SHA"]
+    Dispatch --> Result{"GitHub shows actual merge?"}
+    Result -->|Pending or enqueued| Poll["Wait for event or reconcile"]
+    Poll --> Result
+    Result -->|Rejected or superseded| Refresh
+    Result -->|Yes| All{"Every required PR merged?"}
+    Observe --> All
+    All -->|No| Wait
+    All -->|Yes| Done["Post final evidence and close Linear issue"]

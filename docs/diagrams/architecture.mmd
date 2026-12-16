@@ -1,0 +1,35 @@
+flowchart LR
+    Linear["Ticket tracker adapter<br/>Linear in the pilot"]
+    GitHub["Code host adapter<br/>GitHub in the pilot"]
+    Slack["Messaging adapter<br/>Slack if needed in the pilot"]
+
+    subgraph Control["Go control plane"]
+        Ingress["Provider event ingress"]
+        Orchestrator["Provider-neutral ticket orchestrator"]
+        Dispatcher["Action dispatcher<br/>and reconciler"]
+    end
+
+    DB[("PostgreSQL<br/>Workflow, jobs, and action log")]
+    Artifacts[("Private artifact storage<br/>Patches, logs, and demos")]
+    subgraph Execution["Isolated execution environment"]
+        Runner["Runner supervisor"]
+        Job["Ephemeral coding attempt<br/>Claude Code or Codex"]
+    end
+    Models["Approved model endpoints<br/>and dependency registries"]
+    Secrets["Connection configuration<br/>Capabilities and credential references"]
+
+    Linear --> Ingress
+    GitHub --> Ingress
+    Slack -.-> Ingress
+    Ingress -->|Persist delivery and jobs| DB
+    Orchestrator <-->|Apply transition and schedule work| DB
+    Dispatcher <-->|Claim and reconcile actions| DB
+    Dispatcher -->|Questions, approvals, and status| Linear
+    Dispatcher -->|Branches, replies, and merges| GitHub
+    Dispatcher -.-> Slack
+    Dispatcher -->|Scoped attempt launch| Runner
+    Runner -->|Run selected adapter| Job
+    Job -->|Restricted egress| Models
+    Runner <-->|Attempt inputs and outputs| Artifacts
+    Runner -->|Attempt result reference| Ingress
+    Secrets -->|Scoped connections| Dispatcher

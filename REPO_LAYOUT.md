@@ -50,7 +50,7 @@ Use one Go module. The control plane runs the `aier` binary as an HTTP receiver 
 | `ingress` | Uses the registered route to resolve a connection and authenticate and normalize a delivery. Responds successfully only after durable receipt. |
 | `store` | Owns transaction boundaries, delivery and action identities, job leases, and PostgreSQL queries. Stores opaque resource references scoped to an integration connection. Persists the outcomes of workflow rules. |
 | `dispatch` | Claims or reconciles planned writes. Rechecks workflow control, current authority, and provider state before issuing a mutation. Calls the provider adapters for effects. |
-| `integrations` | Resolves a registered adapter and its effective capabilities using a configured connection or resource reference. Offers separate tracker, code-host, and messaging operations through consumer-owned interfaces. |
+| `integrations` | Resolves the configured connection and its effective capabilities using the ingress route or resource reference. The command wires its selected adapter through the separate interfaces owned by ingress, application, and dispatch. |
 | `integrations/linear`, `integrations/github`, `integrations/slack` | Keep provider fields, credential handling, response parsing, rate-limit behavior, and effect probes inside their adapters. Emit normalized workflow facts. |
 | `execution` | Starts, observes, or cancels a bounded attempt. Defines the input and evidence exchanged with the isolated runner. |
 | `runner` | Sets up scoped checkouts, invokes the selected CLI adapter, captures evidence, and cleans up. The runner command depends on the attempt contract and runner modules, keeping the provider-write clients and database credentials in the control plane. |

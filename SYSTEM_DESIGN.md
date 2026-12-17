@@ -79,7 +79,7 @@ One Go application deploys a public webhook receiver and private background proc
 | --- | --- | --- |
 | `workflow` | Apply a verified event or current provider observation to a ticket and return the next durable work | Eligibility, scope, blockers, active control, PR requirements, and completion rules |
 | `store` | Commit a transition with jobs and actions, claim leased work, and record outcomes | SQL transactions, idempotency keys, concurrency constraints, and lease recovery |
-| `integrations` | Resolve a scoped connection by resource or ingress route and expose its supported role interfaces | Provider selection, connection and capability validation, and resource routing |
+| `integrations` | Resolve a scoped connection and its effective capabilities by resource or ingress route | Provider selection, connection and capability validation, and resource routing |
 | `integrations/linear`, `integrations/github`, `integrations/slack` | Implement the operations used by the corresponding role | Provider authentication, payloads, event normalization, status mapping, pagination, API errors, and uncertain-write probes |
 | `execution` | Start, observe, or cancel a bounded attempt | Runner allocation, Claude Code and Codex CLI adapters, artifact manifests, and outcome normalization |
 | `dispatch` | Execute or reconcile one recorded action | Current authority checks, external action idempotency, timeout classification, and provider backoff |
@@ -88,7 +88,7 @@ Keep provider payloads and agent-specific output formats behind their adapters. 
 
 ### Adding or replacing an integration
 
-Use several small, typed Go interfaces at the application and dispatch seams. Use separate inbound delivery handling and typed outbound operations. A provider adapter can satisfy one or more roles. Register implementations in the Go composition root and select them through installation configuration. The workflow owns lifecycle, scope, and authorization. It handles domain events and requests typed operations by role and resource.
+Use several small, typed Go interfaces at the ingress, application, and dispatch seams. Define them near the callers and inject the adapter selection from `cmd/aier`, which wires the configured connections. A provider adapter can satisfy one or more roles. The workflow owns lifecycle, scope, and authorization. It handles domain events and requests typed operations by role and resource.
 
 | Role | Core operations | Capability examples and handling |
 | --- | --- | --- |
@@ -163,7 +163,7 @@ sequenceDiagram
 ### Intake and conversation
 
 1. A Linear delegation creates an Agent Session. Verify the signed raw delivery, map it to an installed workspace, and commit the delivery plus an acknowledgement job before returning HTTP success. Give acknowledgement its own fast path. Linear expects the webhook response within five seconds and a session activity or URL update within ten seconds of creation. Mentions and follow-up messages attach to the active ticket workflow when appropriate. A mention alone does not authorize starting work or changing scope. [Linear Agent Sessions](https://linear.app/developers/agent-interaction), [Linear webhooks](https://linear.app/developers/webhooks)
-2. Fetch the current issue, comments, configured project, repository mapping, and delegate. Deduplicate by the Linear workspace and issue ID. Eligibility and scope are separate decisions. An eligible ticket can still need clarification. Record the intake classification for the pilot before coding begins.
+2. Fetch the current issue, comments, configured project, repository mapping, and delegate. Resolve the stable issue ID through the Linear connection and deduplicate on that ticket reference. Eligibility and scope are separate decisions. An eligible ticket can still need clarification. Record the intake classification for the pilot before coding begins.
 3. Post intended behavior and acceptance criteria in Linear. Ask a focused question if a missing answer would change behavior. For oversized work, suggest a smaller scope for the owner to approve. Route incidents and production operations back to the team.
 4. Resolve repositories from the installation's allowed mapping. Persist accepted scope with a revision, intended repositories, and criteria. If no code change appears necessary, show the evidence and ask the owner to resolve the ticket. The autonomous merge route requires an explicit, nonempty set of required PRs.
 

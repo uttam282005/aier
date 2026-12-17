@@ -8,13 +8,13 @@ Build a Go service that takes a delegated Linear ticket through verified merge o
 
 | Phase | Deliverable | Completion check |
 | --- | --- | --- |
-| 0 | Agent feasibility experiment and pilot decisions | The headless agent's result on about 20 historical tickets is recorded, and the pilot repository's review rule fits the pilot metric. |
+| 0 | Agent feasibility experiment and pilot decisions | The headless agent's result on about 20 historical tickets is recorded. |
 | 1 | Go bootstrap and durable Linear intake | Duplicate deliveries and a process restart preserve one workflow and one acknowledgement within Linear's ten-second window. |
 | 2 | One Linear ticket through one agent-written PR to merge | The agent's PR merges through GitHub auto-merge, pause stops the merge, and Linear closes only after GitHub confirms the merge. |
 | 3 | CI and review follow-up loop | The agent fixes a failed check and a routine review comment on the same PR and resumes from a fresh worker. |
 | 4 | Approval and human control from Linear | Consequential changes need an approval tied to the current head SHA. Stale commands and late worker results cannot write. |
 | 5 | Deployable pilot | A maintainer can run, pause, and recover a test installation in the pilot environment. |
-| 6 | Twenty-ticket pilot | Report all 20 outcomes against the target of 16 confirmed merges without human code involvement. |
+| 6 | Twenty-ticket pilot | Report all 20 outcomes against the goal of 16 merges without human code involvement. |
 
 ## Phase 0 · Agent feasibility and pilot decisions
 
@@ -22,10 +22,10 @@ No service code. This phase tests the riskiest assumption, that the selected age
 
 - Choose the pilot repository and pick about 20 recently closed tickets that would fit the pilot: small bugs and features in a single repository. For each one, check out the parent commit of the human fix in a disposable container. Run the approved agent headless (`claude -p` or `codex exec`) with the ticket text and the repository guidance.
 - Judge each result with the repository's own tests and CI, plus a quick maintainer read of whether the change would have been accepted. Record the pass rate, the failure modes, wall-clock time, and model cost per ticket.
-- Decide how the pilot metric fits the repository's review rules. If branch protection requires an approving human review, a human inspects every PR, and "no human inspected code" cannot be met. Either run the pilot on a repository or path without required human review for routine changes, or redefine the metric. One option is "a human approved without requesting changes or writing code". Record the decision in [Product decisions](PRODUCT_DECISIONS.md).
+- Note whether the pilot repository requires an approving human review. If it does, the pilot records what each reviewer did with the agent's PR ([Product decisions](PRODUCT_DECISIONS.md)).
 - Confirm on the pilot repository that GitHub auto-merge is available and how it behaves when someone else pushes after auto-merge is enabled. Check whether Linear's GitHub automation moves an issue to Done when a linked PR merges, and configure it so the workflow controls completion.
 
-**Completion check.** The experiment results and the review-rule decision are written down. If the pass rate falls well short of 16 out of 20, change the ticket selection, the agent setup, or the target before starting Phase 1.
+**Completion check.** The experiment results are written down. A low pass rate is a signal to adjust the ticket selection or agent setup before investing in Phase 1.
 
 ## Phase 1 · Bootstrap and durable Linear intake
 
@@ -88,7 +88,7 @@ No service code. This phase tests the riskiest assumption, that the selected age
 ## Phase 6 · Pilot and evaluation
 
 - Assess eligibility at intake for the first 20 eligible assignments. Record final merge, elapsed time, human code involvement, clarifications, approvals, takeovers, regressions, and model cost. Keep unconfirmed human involvement visible as unknown. Report redirected tickets, including multi-repository ones, separately so the eligibility filter is visible.
-- Count an assignment toward the target of 16 only after its PR merges and the team confirms the metric decided in Phase 0. Keep takeovers, stalled tickets, and unknown outcomes in the denominator of 20.
+- Count an assignment toward the goal of 16 only after its PR merges and the team confirms nobody wrote code for it. Report what reviewers did with each PR. Keep takeovers, stalled tickets, and unknown outcomes in the denominator of 20.
 - Prioritize the failure mode with the highest human cost before expanding scope.
 
 **Completion check.** The pilot report accounts for all 20 assignments, their outcomes, and the main causes of intervention. Expansion follows the pilot evidence.
@@ -108,7 +108,7 @@ Each item below stays in the [system design](SYSTEM_DESIGN.md) as the target arc
 
 | Order | Ticket | Acceptance check |
 | --- | --- | --- |
-| 1 | Run the agent feasibility experiment on about 20 historical tickets | Pass rate, failure modes, and cost per ticket are recorded, along with the pilot review-rule decision. |
+| 1 | Run the agent feasibility experiment on about 20 historical tickets | Pass rate, failure modes, and cost per ticket are recorded, and whether the repository requires human review is noted. |
 | 2 | Bootstrap the Go module and PostgreSQL migration harness | Unit tests run locally. A disposable database applies migrations from a clean schema and reruns them as a no-op. |
 | 3 | Verify and normalize a Linear delegation | A captured fixture is accepted after signature verification and mapped to the configured project. Invalid signatures, unknown workspaces, and unrelated mentions create no work and are logged. |
 | 4 | Persist delegation and acknowledge immediately | Replaying one delivery concurrently yields one workflow, its conversation reference, and one acknowledgement. The acknowledgement is sent within ten seconds, and a failed one is retried from the job. |

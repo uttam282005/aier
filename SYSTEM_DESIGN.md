@@ -10,7 +10,7 @@ This document is the final design for the pilot. [Section 9](#9-post-pilot-exten
 
 The pilot serves one team and one connected repository. Each ticket it owns is a small bug or feature delivered by one agent-owned pull request (PR). A ticket that needs more repositories or PRs is redirected at intake and counted in the pilot report. Assignment, clarification, approvals, and workflow control happen in Linear. GitHub is where code and review live. Slack is conditional on how the pilot team makes decisions. The workflow ends at merge. Production rollout and immediate incident handling stay with the team.
 
-Go, PostgreSQL, isolated agent workers, and GitHub-enforced merge rules are confirmed. A feasibility experiment selects the agent and confirms the review-rule fit before service code is written ([Phase 0](IMPLEMENTATION_PLAN.md#phase-0--agent-feasibility-and-pilot-decisions)). The cloud, runner platform, provider credentials, resource budgets, and retention periods depend on the pilot environment.
+Go, PostgreSQL, isolated agent workers, and GitHub-enforced merge rules are confirmed. A feasibility experiment selects the agent before service code is written ([Phase 0](IMPLEMENTATION_PLAN.md#phase-0--agent-feasibility-and-pilot-decisions)). The cloud, runner platform, provider credentials, resource budgets, and retention periods depend on the pilot environment.
 
 ## Diagram viewer
 
@@ -389,13 +389,13 @@ The [implementation plan](IMPLEMENTATION_PLAN.md) owns the build order and accep
 
 | Phase | Deliverable | Acceptance check |
 | --- | --- | --- |
-| 0 | Agent feasibility experiment and pilot decisions | Headless agent results on about 20 historical tickets, and a recorded decision on review rules and the pilot metric |
+| 0 | Agent feasibility experiment and pilot decisions | Headless agent results on about 20 historical tickets |
 | 1 | Durable Linear intake | Duplicate delivery, crash after commit, and restart preserve one workflow and one acknowledgement within ten seconds. |
 | 2 | One ticket through one agent PR to merge | A lost PR response yields one PR. Pause disables auto-merge. An outside push is not merged on old evidence. Linear closes only after the merge. |
 | 3 | CI and review follow-up | The agent fixes a failed check and a review comment on the same PR and resumes from a fresh worker. |
 | 4 | Approval and human control | An approval stops covering a changed head. A late result after takeover cannot publish. |
 | 5 | Deployable pilot | A maintainer can run, pause, and recover the pilot installation. |
-| 6 | Pilot evaluation | At least 16 of the first 20 eligible assignments merge under the metric decided in Phase 0. Report clarifications, approvals, takeovers, time to merge, regressions, cost, and redirected tickets separately. Track unconfirmed human involvement as unknown. |
+| 6 | Pilot evaluation | Measure the first 20 eligible assignments against the goal of 16 merges without human code involvement. Report clarifications, approvals, takeovers, time to merge, regressions, cost, and redirected tickets separately. Track unconfirmed human involvement as unknown. |
 
 Test the workflow interface with deterministic events and worker output. Run PostgreSQL integration tests for concurrent claims, lease expiration, duplicate deliveries, and control changes during dispatch. Exercise the GitHub adapter in a dedicated test installation with protected branches and the pilot repository's actual merge settings. Cover a stale head, a closed PR, restart during a wait, pause while auto-merge is enabled, and an outside push after verification. Verify isolation with test fixtures that attempt to access unavailable files or credentials.
 

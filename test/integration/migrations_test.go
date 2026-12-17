@@ -2,11 +2,7 @@ package integration_test
 
 import (
 	"context"
-	"database/sql"
 	"errors"
-	"fmt"
-	"net/url"
-	"os"
 	"testing"
 	"time"
 
@@ -15,40 +11,9 @@ import (
 )
 
 func TestMigrations(t *testing.T) {
-	dsn := os.Getenv("AIER_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("set AIER_TEST_DATABASE_URL to a disposable PostgreSQL database")
-	}
-	u, err := url.Parse(dsn)
-	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") {
-		t.Fatal("AIER_TEST_DATABASE_URL must be a PostgreSQL URL")
-	}
+	db := emptySchema(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	admin, err := sql.Open("postgres", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer admin.Close()
-	schema := fmt.Sprintf("aier_test_%d_%d", os.Getpid(), time.Now().UnixNano())
-	if _, err := admin.ExecContext(ctx, "CREATE SCHEMA "+schema); err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		cleanupCtx, done := context.WithTimeout(context.Background(), 5*time.Second)
-		defer done()
-		if _, err := admin.ExecContext(cleanupCtx, "DROP SCHEMA "+schema+" CASCADE"); err != nil {
-			t.Errorf("clean up test schema: %v", err)
-		}
-	}()
-	query := u.Query()
-	query.Set("search_path", schema)
-	u.RawQuery = query.Encode()
-	db, err := sql.Open("postgres", u.String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
 
 	// Force a failure on the last CREATE TABLE in the first migration.
 	// Earlier tables and the ledger must roll back before a retry.

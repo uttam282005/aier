@@ -1,6 +1,6 @@
 # AI engineer
 
-AI engineer is a Go service under development for taking delegated Linear tickets through verified GitHub merges. It currently provides the `aier migrate` command and the initial PostgreSQL schema, the first step of Phase 1. The rest of Phase 1 adds durable Linear intake. See the [implementation plan](IMPLEMENTATION_PLAN.md) and [system design](SYSTEM_DESIGN.md).
+AI engineer is a Go service under development for taking delegated Linear tickets through verified GitHub merges. It currently receives Linear Agent Session webhooks, records each delivery with its workflow and acknowledgement job in PostgreSQL, and acknowledges the session in Linear (Phase 1). See the [implementation plan](IMPLEMENTATION_PLAN.md) and [system design](SYSTEM_DESIGN.md).
 
 ## Build and run the fixture tests
 
@@ -13,6 +13,24 @@ go test ./...
 ```
 
 The default suite needs no external accounts. PostgreSQL integration tests run when `AIER_TEST_DATABASE_URL` is set and are skipped otherwise.
+
+## Run the webhook receiver
+
+```sh
+export AIER_DATABASE_URL=postgresql://...       # migrated database
+export AIER_LINEAR_WEBHOOK_SECRET=...           # the Linear webhook's signing secret
+export AIER_LINEAR_TOKEN=...                    # OAuth access token issued with actor=app
+aier migrate
+aier serve                                       # listens on AIER_LISTEN_ADDR, default :8080
+```
+
+Point the Linear webhook at `POST /webhooks/linear`. `GET /healthz` reports the process and `GET /readyz` the database. Deliveries are accepted only from a configured Linear workspace. Until there is setup tooling, add one with SQL:
+
+```sql
+WITH i AS (INSERT INTO installations DEFAULT VALUES RETURNING id)
+INSERT INTO integration_connections (installation_id, provider, role, external_account_id)
+SELECT id, 'linear', 'tracker', '<Linear organization ID>' FROM i;
+```
 
 ## Verify migrations on a disposable PostgreSQL database
 

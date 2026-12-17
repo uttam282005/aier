@@ -110,7 +110,7 @@ Each item below stays in the [system design](SYSTEM_DESIGN.md) as the target arc
 | --- | --- | --- |
 | 1 | Run the agent feasibility experiment on about 20 historical tickets | Pass rate, failure modes, and cost per ticket are recorded, and whether the repository requires human review is noted. |
 | 2 | Bootstrap the Go module and PostgreSQL migration harness | Unit tests run locally. A disposable database applies migrations from a clean schema and reruns them as a no-op. |
-| 3 | Verify and normalize a Linear delegation | A captured fixture is accepted after signature verification and mapped to the configured project. Invalid signatures, unknown workspaces, and unrelated mentions create no work and are logged. |
+| 3 | Verify and normalize a Linear delegation | A captured fixture is accepted after signature verification and mapped to the configured project. Invalid signatures, unknown workspaces, and sessions without an issue create no work and are logged. Linear's payload does not say whether a session came from a delegation or a mention, so intake decides that by reading the issue's current delegate. |
 | 4 | Persist delegation and acknowledge immediately | Replaying one delivery concurrently yields one workflow, its conversation reference, and one acknowledgement. The acknowledgement is sent within ten seconds, and a failed one is retried from the job. |
 | 5 | Recover a short job after restart | Expire a leased job, restart its executor, and observe completion without repeating a confirmed effect. |
 

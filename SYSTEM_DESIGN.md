@@ -2,7 +2,7 @@
 
 A Go application owns delegated tickets through review, CI, and verified merge. It runs Claude Code or Codex in isolated workers and stores progress in PostgreSQL. Linear and GitHub are the first ticket tracker and code host adapters. Slack is the optional messaging adapter for the pilot. A ticket can wait days for a person or provider without keeping a coding worker running.
 
-[Product decisions](PRODUCT_DECISIONS.md) · [Domain glossary](CONTEXT.md) · [Editable Excalidraw board](docs/diagrams/ai-engineer-system.excalidraw) · [Implementation plan](IMPLEMENTATION_PLAN.md) · [Go repository layout](REPO_LAYOUT.md)
+[Interview walkthrough](docs/system-design-walkthrough.md) · [Product decisions](PRODUCT_DECISIONS.md) · [Domain glossary](CONTEXT.md) · [Editable Excalidraw board](docs/diagrams/ai-engineer-system.excalidraw) · [Implementation plan](IMPLEMENTATION_PLAN.md) · [Go repository layout](REPO_LAYOUT.md)
 
 ## Scope and assumptions
 

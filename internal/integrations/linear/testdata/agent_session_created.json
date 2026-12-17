@@ -1,0 +1,14 @@
+{
+  "type": "AgentSessionEvent",
+  "action": "created",
+  "organizationId": "00000000-0000-4000-8000-000000000001",
+  "webhookTimestamp": 1767225600000,
+  "agentSession": {
+    "id": "00000000-0000-4000-8000-000000000002",
+    "issue": {
+      "id": "00000000-0000-4000-8000-000000000003",
+      "identifier": "DEMO-1",
+      "title": "Remember the table sort order"
+    }
+  }
+}

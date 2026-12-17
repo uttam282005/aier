@@ -1,0 +1,52 @@
+# AI engineer
+
+AI engineer is a Go service under development for taking delegated Linear tickets through verified GitHub merges. Phase 0 provides the `aier migrate` command, the initial PostgreSQL schema, and an in-process webhook test harness. Phase 1 adds durable Linear intake. See the [implementation plan](IMPLEMENTATION_PLAN.md) and [system design](SYSTEM_DESIGN.md).
+
+## Build and run the fixture tests
+
+From the repository root, use Go 1.22 or newer.
+
+```sh
+go build -o /tmp/aier ./cmd/aier
+/tmp/aier --help
+go test ./...
+```
+
+The default suite uses a synthetic Linear Agent Session, a test signing key, and an HTTP recorder. It exercises the webhook handler without opening a listening socket or contacting Linear. PostgreSQL integration tests run when `AIER_TEST_DATABASE_URL` is set.
+
+## Verify migrations on a disposable PostgreSQL database
+
+On Linux or macOS, install PostgreSQL 13 or newer with its command-line tools. Run these commands as your normal user in one shell. They create a private temporary directory and start a separate database cluster listening only on a Unix socket in that directory.
+
+```sh
+aier_pg_dir=$(mktemp -d /tmp/aier-pg.XXXXXXXX)
+initdb -D "$aier_pg_dir/data" -A trust --no-locale -E UTF8
+pg_ctl -D "$aier_pg_dir/data" -l "$aier_pg_dir/postgres.log" \
+  -o "-k $aier_pg_dir -c listen_addresses=''" -w start
+createdb -h "$aier_pg_dir" aier_test
+
+export AIER_TEST_DATABASE_URL="postgresql:///aier_test?host=$aier_pg_dir&sslmode=disable"
+AIER_DATABASE_URL="$AIER_TEST_DATABASE_URL" /tmp/aier migrate
+AIER_DATABASE_URL="$AIER_TEST_DATABASE_URL" /tmp/aier migrate
+go test -count=1 -v ./test/integration
+```
+
+The CLI reads `AIER_DATABASE_URL`. The tests read only `AIER_TEST_DATABASE_URL` to select their database. To use an existing disposable database, set the test URL to its PostgreSQL connection URL and use a role that can create schemas. Each integration test run creates its own schema and removes it afterward.
+
+The migrator applies embedded, zero-padded SQL files in filename order. It records the filename and checksum in `schema_migrations`. Concurrent migrators serialize, and the transaction commits schema changes and ledger entries together. Add a new numbered file for subsequent changes. The initial schema allows the same external issue ID on different connections and enforces uniqueness within each connection and resource kind.
+
+### Reset or stop the local test cluster
+
+To reset the disposable database created above, use its private socket and recreate just `aier_test`. Then rerun the migration commands.
+
+```sh
+dropdb -h "$aier_pg_dir" aier_test
+createdb -h "$aier_pg_dir" aier_test
+```
+
+When finished, stop the cluster before removing its temporary directory.
+
+```sh
+pg_ctl -D "$aier_pg_dir/data" -m fast -w stop
+unset AIER_TEST_DATABASE_URL
+```

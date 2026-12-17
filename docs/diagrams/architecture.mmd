@@ -1,11 +1,11 @@
 flowchart LR
-    Linear["Ticket tracker adapter<br/>Linear in the pilot"]
-    GitHub["Code host adapter<br/>GitHub in the pilot"]
-    Slack["Messaging adapter<br/>Slack if needed in the pilot"]
+    Linear["Linear<br/>ticket tracker"]
+    GitHub["GitHub<br/>code host"]
+    Slack["Slack<br/>if needed in the pilot"]
 
     subgraph Control["Go control plane"]
-        Ingress["Provider event ingress"]
-        Orchestrator["Provider-neutral ticket orchestrator"]
+        Ingress["Webhook receiver"]
+        Orchestrator["Ticket orchestrator"]
         Dispatcher["Action dispatcher<br/>and reconciler"]
     end
 
@@ -13,22 +13,23 @@ flowchart LR
     Artifacts[("Private artifact storage<br/>Patches, logs, and demos")]
     subgraph Execution["Isolated execution environment"]
         Runner["Runner supervisor"]
-        Job["Ephemeral coding attempt<br/>Claude Code or Codex"]
+        Job["Ephemeral coding attempt<br/>approved agent CLI"]
     end
     Models["Approved model endpoints<br/>and dependency registries"]
-    Secrets["Connection configuration<br/>Capabilities and credential references"]
+    Secrets["Connection configuration<br/>and credential references"]
 
     Linear --> Ingress
     GitHub --> Ingress
     Slack -.-> Ingress
     Ingress -->|Persist delivery and jobs| DB
+    Ingress -->|Immediate session acknowledgement| Linear
     Orchestrator <-->|Apply transition and schedule work| DB
     Dispatcher <-->|Claim and reconcile actions| DB
     Dispatcher -->|Questions, approvals, and status| Linear
-    Dispatcher -->|Branches, replies, and merges| GitHub
+    Dispatcher -->|Branches, replies, and auto-merge| GitHub
     Dispatcher -.-> Slack
     Dispatcher -->|Scoped attempt launch| Runner
-    Runner -->|Run selected adapter| Job
+    Runner -->|Run agent CLI| Job
     Job -->|Restricted egress| Models
     Runner <-->|Attempt inputs and outputs| Artifacts
     Runner -->|Attempt result reference| Ingress

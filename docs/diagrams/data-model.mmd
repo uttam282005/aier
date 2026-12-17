@@ -5,15 +5,10 @@ erDiagram
     INTEGRATION_CONNECTION ||--o{ RESOURCE_REFERENCE : identifies
     RESOURCE_REFERENCE ||--o| WORKFLOW : anchors
     WORKFLOW ||--o{ TICKET_CONVERSATION : links
-    WORKFLOW ||--o{ SCOPE_REVISION : defines
     WORKFLOW ||--o{ REQUIRED_CHANGE : tracks
-    SCOPE_REVISION }o--o{ REQUIRED_CHANGE : includes
-    REQUIRED_CHANGE ||--o{ CHANGE_DEPENDENCY : predecessor
-    REQUIRED_CHANGE ||--o{ CHANGE_DEPENDENCY : successor
-    SCOPE_REVISION ||--o{ ATTEMPT : guides
+    WORKFLOW ||--o{ ATTEMPT : runs
     ATTEMPT ||--o{ EVIDENCE : produces
-    SCOPE_REVISION ||--o{ APPROVAL_REQUEST : governs
-    APPROVAL_REQUEST ||--o| APPROVAL_DECISION : receives
+    WORKFLOW ||--o{ APPROVAL_REQUEST : asks
     WORKFLOW ||--o{ JOB : schedules
     WORKFLOW ||--o{ EXTERNAL_ACTION : plans
 
@@ -22,6 +17,7 @@ erDiagram
         uuid ticket_reference_id FK
         string lifecycle
         bigint control_version
+        bigint scope_version
     }
     RESOURCE_REFERENCE {
         uuid id PK
@@ -31,17 +27,22 @@ erDiagram
     }
     REQUIRED_CHANGE {
         uuid id PK
-        uuid repository_reference_id FK
         uuid change_reference_id FK
-        string ownership
         string head_revision
         string merged_revision
+        uuid replaced_by FK
     }
     ATTEMPT {
         uuid id PK
         string adapter_version
-        string input_revision_set
+        string input_revision
         string outcome
+    }
+    APPROVAL_REQUEST {
+        uuid id PK
+        bigint scope_version
+        string head_revision
+        string decision
     }
     EXTERNAL_ACTION {
         uuid id PK

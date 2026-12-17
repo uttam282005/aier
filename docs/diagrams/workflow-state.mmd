@@ -10,8 +10,7 @@ stateDiagram-v2
     Intake --> Cancelled: Authorized cancellation
     Active --> Cancelled: Authorized cancellation
     Suspended --> Cancelled: Authorized cancellation
-    Active --> Completing: Every required PR observed merged
+    Active --> Completing: Required PR observed merged
     Completing --> Completing: Reconcile final Linear actions
     Completing --> Active: Scope changes before completion dispatch
     Completing --> Completed: Final Linear actions confirmed
-    Completed --> Intake: Explicit redelegation of reopened work

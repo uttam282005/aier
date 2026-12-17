@@ -7,11 +7,12 @@ sequenceDiagram
     participant G as GitHub
 
     L->>W: Agent Session created by delegation
-    W->>P: Commit delivery and acknowledgement job
+    W->>P: Commit delivery, workflow, and acknowledgement job
     W-->>L: HTTP success
-    O->>L: Acknowledge session and read current issue
-    O->>P: Commit workflow, accepted scope, and attempt job
-    O->>R: Start selected coding agent on scoped checkouts
+    W->>L: Acknowledge session (job retries on failure)
+    O->>L: Read current issue, delegate, and project
+    O->>P: Commit eligibility, accepted scope, and attempt job
+    O->>R: Start approved coding agent on pinned checkout
     R-->>O: Return patch and verification evidence
     O->>G: Publish branch and pull request
     O->>L: Post PR and evidence
@@ -29,13 +30,13 @@ sequenceDiagram
         O->>L: Ask for a specific decision
         L->>W: Approval command from authorized person
         W->>P: Persist decision event
-        O->>P: Record approval against the scope and change
+        O->>P: Record approval for the current head SHA
     end
 
-    O->>G: Request merge for evaluated head SHA
-    G-->>O: Accepted, enqueued, merged, or rejected
+    O->>G: Enable auto-merge for verified head SHA
+    G->>G: Merge when required checks and reviews pass
     G->>W: PR merged event
     W->>P: Persist event and schedule reconciliation
-    O->>G: Confirm each required PR actually merged
+    O->>G: Confirm the PR actually merged
     O->>P: Record completion and schedule final Linear actions
     O->>L: Post final evidence and move issue to Done

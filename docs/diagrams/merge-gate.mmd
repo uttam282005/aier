@@ -1,20 +1,14 @@
 flowchart TD
-    Start["Reevaluate required pull request"] --> Ownership{"Agent owns the PR?"}
-    Ownership -->|Human owned| Observe["Observe only<br/>Track required merge"]
-    Ownership -->|Agent owned| Control{"Workflow allows merge dispatch?"}
-    Control -->|No| Wait["Keep blocker or handle takeover"]
-    Control -->|Yes| Predecessors{"Required predecessors merged?"}
-    Predecessors -->|No| Wait
-    Predecessors -->|Yes| Verify{"Current head and base context<br/>match verified change?"}
-    Verify -->|No| Refresh["Refresh revision and verification"]
-    Verify -->|Yes| Policy{"Required Linear decisions recorded<br/>and GitHub permits merge or enqueue?"}
-    Policy -->|No| Wait
-    Policy -->|Yes| Dispatch["Record action, then request merge<br/>with expected head SHA"]
+    Start["Reevaluate the agent PR"] --> Control{"Workflow and installation<br/>allow writes?"}
+    Control -->|No| Hold["Disable auto-merge<br/>keep blocker or handle takeover"]
+    Control -->|Yes| Verify{"Current head matches<br/>verified evidence?"}
+    Verify -->|No| Refresh["Disable auto-merge<br/>refresh verification"]
+    Verify -->|Yes| Policy{"Required Linear approval<br/>recorded for this head?"}
+    Policy -->|No| Wait["Request decision and wait"]
+    Policy -->|Yes| Dispatch["Record action, then enable auto-merge<br/>with expected head SHA"]
     Dispatch --> Result{"GitHub shows actual merge?"}
-    Result -->|Pending or enqueued| Poll["Wait for event or reconcile"]
+    Result -->|Checks or reviews pending| Poll["Wait for event or reconcile"]
     Poll --> Result
-    Result -->|Rejected or superseded| Refresh
-    Result -->|Yes| All{"Every required PR merged?"}
-    Observe --> All
-    All -->|No| Wait
-    All -->|Yes| Done["Post final evidence and close Linear issue"]
+    Result -->|Head changed or auto-merge disabled| Refresh
+    Result -->|Closed without merge| Replace["Open replacement PR<br/>or ask owner to drop requirement"]
+    Result -->|Yes| Done["Post final evidence and close Linear issue"]

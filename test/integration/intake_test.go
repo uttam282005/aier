@@ -260,12 +260,24 @@ func TestLinearIntake(t *testing.T) {
 		}
 	})
 
-	t.Run("follow-up messages attach to their workflow", func(t *testing.T) {
+	t.Run("follow-up messages attach to their workflow and get one answer", func(t *testing.T) {
 		for delivery, session := range map[string]string{"delivery-p1": "session-1", "delivery-p2": "session-unknown"} {
 			e := linear.SessionEvent{Action: linear.Prompted, SessionID: session, Body: "pause"}
-			if err := intake.ReceiveLinearSession(ctx, conn1, delivery, e); err != nil {
-				t.Fatal(err)
+			for range 2 { // a replayed delivery must not answer twice
+				if err := intake.ReceiveLinearSession(ctx, conn1, delivery, e); err != nil {
+					t.Fatal(err)
+				}
 			}
+		}
+		intake.Wait()
+		if n := count(`SELECT count(*) FROM jobs WHERE kind = 'answer_prompt' AND status = 'done'`); n != 2 {
+			t.Fatalf("%d answered follow-ups, want 2", n)
+		}
+		fake.mu.Lock()
+		answered := fake.replies["session-1"] != "" && fake.replies["session-unknown"] != ""
+		fake.mu.Unlock()
+		if !answered {
+			t.Fatal("a follow-up got no reply in Linear")
 		}
 		if n := count(`SELECT count(*) FROM deliveries d JOIN ticket_conversations c ON c.workflow_id = d.workflow_id
 			WHERE d.delivery_id = 'delivery-p1' AND d.context->>'body' = 'pause'`); n == 0 {

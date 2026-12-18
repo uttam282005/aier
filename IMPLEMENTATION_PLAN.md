@@ -37,7 +37,7 @@ No service code. This phase tests the riskiest assumption, that the selected age
 - Add short job leases claimed with `FOR UPDATE SKIP LOCKED`, lease tokens, and lease recovery.
 - Before authorizing work, fetch the app's own user ID (`viewer`), the issue's delegate, and its project. Record eligibility at intake. A mention without delegation, or an issue outside the connection's allowed projects, gets a reply in Linear and creates no work. The workflow stays in intake, so a later delegation is assessed again.
 - Run due jobs in a separate `aier worker` process. It retries failed jobs with backoff and reclaims jobs whose lease expired because their holder stopped. A retried acknowledgement first checks the session's activities, so a lost response does not post it twice.
-- Attach follow-up messages (`prompted` events) to the session's workflow and keep their text for later phases.
+- Attach follow-up messages (`prompted` events) to the session's workflow and keep their text for later phases. Until Phase 2 answers them, reply with a fixed message so Linear does not wait on the session.
 
 **Completion check.** Deliver the same signed event twice and concurrently, simulate a crash after the receipt commits, and restart the worker. Observe one workflow and one logical acknowledgement, sent within ten seconds of session creation. Test an expired lease, an invalid signature, an unknown workspace, an unauthorized project, and a second session for the same active ticket.
 

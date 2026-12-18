@@ -71,26 +71,41 @@ func (s Store) ReceiveSessionCreated(ctx context.Context, connectionID, delivery
 		return "", fmt.Errorf("link conversation: %w", err)
 	}
 	params := SessionParams{connectionID, e.SessionID, e.IssueID}
-	if jobID, err = schedule(ctx, tx, workflowID, "acknowledge_session", params, 100); err != nil {
+	if jobID, err = schedule(ctx, tx, &workflowID, "acknowledge_session", sessionKey("acknowledge_session", params), params, 100); err != nil {
 		return "", err
 	}
 	return jobID, tx.Commit()
 }
 
 // ReceiveSessionPrompted records a follow-up message against the workflow of
-// its session. A message for an unknown session is recorded without one.
-func (s Store) ReceiveSessionPrompted(ctx context.Context, connectionID, deliveryID string, e linear.SessionEvent) error {
+// its session, and schedules its reply, in one transaction. A message for an
+// unknown session is recorded without a workflow. It returns the reply job's
+// ID, or "" when the delivery was already recorded.
+func (s Store) ReceiveSessionPrompted(ctx context.Context, connectionID, deliveryID string, e linear.SessionEvent) (jobID string, err error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+
 	var workflowID *string
-	err := s.DB.QueryRowContext(ctx, `SELECT c.workflow_id FROM ticket_conversations c
+	err = tx.QueryRowContext(ctx, `SELECT c.workflow_id FROM ticket_conversations c
 		JOIN resource_references r ON r.id = c.conversation_reference_id
 		WHERE r.connection_id = $1 AND r.resource_kind = 'agent_session' AND r.external_id = $2`,
 		connectionID, e.SessionID).Scan(&workflowID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
+		return "", err
 	}
 	body, _ := json.Marshal(map[string]string{"session_id": e.SessionID, "body": e.Body})
-	_, err = recordDelivery(ctx, s.DB, connectionID, deliveryID, "linear.agent_session.prompted", workflowID, body)
-	return err
+	if first, err := recordDelivery(ctx, tx, connectionID, deliveryID, "linear.agent_session.prompted", workflowID, body); err != nil || !first {
+		return "", err
+	}
+	p := SessionParams{ConnectionID: connectionID, SessionID: e.SessionID}
+	// One reply per message, so the key names the delivery rather than the session.
+	if jobID, err = schedule(ctx, tx, workflowID, "answer_prompt", "answer_prompt:"+connectionID+":"+deliveryID, p, 100); err != nil {
+		return "", err
+	}
+	return jobID, tx.Commit()
 }
 
 type execer interface {
@@ -117,13 +132,17 @@ func reference(ctx context.Context, tx *sql.Tx, connectionID, kind, externalID s
 	return id, nil
 }
 
-// schedule adds a job keyed on kind, connection, and session, so each session
-// gets at most one job of each kind. It returns "" if one already exists.
-func schedule(ctx context.Context, tx *sql.Tx, workflowID, kind string, p SessionParams, priority int) (id string, err error) {
+// sessionKey gives each session at most one job of a kind.
+func sessionKey(kind string, p SessionParams) string {
+	return kind + ":" + p.ConnectionID + ":" + p.SessionID
+}
+
+// schedule adds a job unless one with the same key exists, in which case it returns "".
+func schedule(ctx context.Context, tx *sql.Tx, workflowID *string, kind, key string, p SessionParams, priority int) (id string, err error) {
 	params, _ := json.Marshal(p)
 	err = tx.QueryRowContext(ctx, `INSERT INTO jobs (workflow_id, job_key, kind, params, priority)
 		VALUES ($1, $2, $3, $4, $5) ON CONFLICT (job_key) DO NOTHING RETURNING id`,
-		workflowID, kind+":"+p.ConnectionID+":"+p.SessionID, kind, params, priority).Scan(&id)
+		workflowID, key, kind, params, priority).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -180,9 +199,14 @@ var ErrLeaseLost = errors.New("job lease lost")
 // the session's assessment in the same transaction.
 func (s Store) CompleteAcknowledgement(ctx context.Context, job Job, p SessionParams) error {
 	return s.complete(ctx, job, "acknowledged", func(tx *sql.Tx) error {
-		_, err := schedule(ctx, tx, job.WorkflowID, "assess_session", p, 50)
+		_, err := schedule(ctx, tx, &job.WorkflowID, "assess_session", sessionKey("assess_session", p), p, 50)
 		return err
 	})
+}
+
+// CompleteAnswer completes an answer_prompt job.
+func (s Store) CompleteAnswer(ctx context.Context, job Job) error {
+	return s.complete(ctx, job, "answered", func(*sql.Tx) error { return nil })
 }
 
 // CompleteAssessment completes an assess_session job and records intake's decision.

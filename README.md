@@ -1,6 +1,6 @@
 # AI engineer
 
-AI engineer is a Go service under development for taking delegated Linear tickets through verified GitHub merges. Phase 1 is complete: it receives Linear Agent Session webhooks, records each delivery with its workflow and jobs in PostgreSQL, acknowledges the session within Linear's ten-second window, and checks that the issue is delegated to the app in an allowed project. Mentions and other projects get a reply. Follow-up messages are recorded against their workflow. See the [implementation plan](IMPLEMENTATION_PLAN.md) and [system design](SYSTEM_DESIGN.md).
+AI engineer is a Go service under development for taking delegated Linear tickets through verified GitHub merges. Phase 1 is complete: it receives Linear Agent Session webhooks, records each delivery with its workflow and jobs in PostgreSQL, acknowledges the session within Linear's ten-second window, and checks that the issue is delegated to the app in an allowed project. Mentions and other projects get a reply. Follow-up messages are recorded against their workflow and get a fixed reply until the coding agent can answer them. See the [implementation plan](IMPLEMENTATION_PLAN.md) and [system design](SYSTEM_DESIGN.md).
 
 ## Build and run the fixture tests
 

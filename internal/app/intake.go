@@ -33,6 +33,8 @@ type Linear interface {
 const (
 	notDelegatedReply = "I was mentioned but not delegated. Delegate this issue to me when you want me to work on it."
 	projectReply      = "This issue's project isn't connected to me, so I can't work on it."
+	// shortcut: a fixed answer so Linear stops showing "Starting agent…"; Phase 2's agent replaces it.
+	followUpReply = "Got your message. I can't act on follow-ups yet, so delegate the issue to me again to start a new session."
 )
 
 type Intake struct {
@@ -43,14 +45,15 @@ type Intake struct {
 	wg     sync.WaitGroup
 }
 
-// ReceiveLinearSession is the ingress receiver. For a new session it commits
-// the delivery, then acknowledges without waiting for a worker. If that
-// attempt fails or the process stops, the job stays pending for a worker.
+// ReceiveLinearSession is the ingress receiver. It commits the delivery, then
+// acknowledges a new session or answers a follow-up without waiting for a
+// worker. If that attempt fails or the process stops, the job stays pending for a worker.
 func (a *Intake) ReceiveLinearSession(ctx context.Context, connectionID, deliveryID string, e linear.SessionEvent) error {
+	receive := a.Store.ReceiveSessionCreated
 	if e.Action == linear.Prompted {
-		return a.Store.ReceiveSessionPrompted(ctx, connectionID, deliveryID, e)
+		receive = a.Store.ReceiveSessionPrompted
 	}
-	jobID, err := a.Store.ReceiveSessionCreated(ctx, connectionID, deliveryID, e)
+	jobID, err := receive(ctx, connectionID, deliveryID, e)
 	if err != nil || jobID == "" {
 		return err
 	}
@@ -62,7 +65,7 @@ func (a *Intake) ReceiveLinearSession(ctx context.Context, connectionID, deliver
 	return nil
 }
 
-// Wait blocks until immediate acknowledgements started by ReceiveLinearSession finish.
+// Wait blocks until immediate acknowledgements and answers started by ReceiveLinearSession finish.
 func (a *Intake) Wait() { a.wg.Wait() }
 
 // RunJob claims one job by ID and runs it. It does nothing when the job is
@@ -135,6 +138,8 @@ func (a *Intake) run(ctx context.Context, job store.Job) error {
 		return a.acknowledge(ctx, job, p)
 	case "assess_session":
 		return a.assess(ctx, job, p)
+	case "answer_prompt":
+		return a.answer(ctx, job, p)
 	default:
 		return fmt.Errorf("unknown job kind %q", job.Kind)
 	}
@@ -186,4 +191,16 @@ func (a *Intake) assess(ctx context.Context, job store.Job, p store.SessionParam
 		}
 	}
 	return a.Store.CompleteAssessment(ctx, job, eligibility)
+}
+
+// answer replies to a follow-up message. A reply older than Linear's stale
+// window is skipped, like a late acknowledgement.
+// shortcut: a lost response can repeat the reply on retry; it is rare and harmless.
+func (a *Intake) answer(ctx context.Context, job store.Job, p store.SessionParams) error {
+	if job.Age > staleAfter {
+		a.Log.Warn("skipped stale answer", "job", job.ID, "age", job.Age)
+	} else if err := a.Linear.Respond(ctx, p.SessionID, followUpReply); err != nil {
+		return err
+	}
+	return a.Store.CompleteAnswer(ctx, job)
 }

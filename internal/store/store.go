@@ -25,35 +25,38 @@ func (s Store) LinearConnection(ctx context.Context, organizationID string) (str
 	return id, err == nil, err
 }
 
-// AckParams identifies the session an acknowledge_session job answers.
-type AckParams struct {
-	ConnectionID string `json:"connection_id"`
-	SessionID    string `json:"session_id"`
+// ProjectAllowed reports whether the connection's allowlist contains the project.
+func (s Store) ProjectAllowed(ctx context.Context, connectionID, projectID string) (allowed bool, err error) {
+	err = s.DB.QueryRowContext(ctx, `SELECT $2 = ANY (allowed_project_ids) FROM integration_connections
+		WHERE id = $1`, connectionID, projectID).Scan(&allowed)
+	return allowed && projectID != "", err
 }
 
-// ReceiveLinearSession records a delivery, the issue's workflow, the session's
-// conversation, and its acknowledgement job in one transaction. It returns the
-// new job's ID, or "" when the delivery or session was already recorded.
-func (s Store) ReceiveLinearSession(ctx context.Context, connectionID, deliveryID string, session linear.SessionCreated) (jobID string, err error) {
+// SessionParams identifies the session and issue a session job works on.
+type SessionParams struct {
+	ConnectionID string `json:"connection_id"`
+	SessionID    string `json:"session_id"`
+	IssueID      string `json:"issue_id"`
+}
+
+// ReceiveSessionCreated records a delivery, the issue's workflow, the
+// session's conversation, and its acknowledgement job in one transaction. It
+// returns the new job's ID, or "" when the delivery or session was already recorded.
+func (s Store) ReceiveSessionCreated(ctx context.Context, connectionID, deliveryID string, e linear.SessionEvent) (jobID string, err error) {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return "", err
 	}
 	defer tx.Rollback()
 
-	res, err := tx.ExecContext(ctx, `INSERT INTO deliveries (connection_id, delivery_id, kind)
-		VALUES ($1, $2, 'linear.agent_session.created') ON CONFLICT DO NOTHING`, connectionID, deliveryID)
-	if err != nil {
-		return "", fmt.Errorf("record delivery: %w", err)
+	if first, err := recordDelivery(ctx, tx, connectionID, deliveryID, "linear.agent_session.created", nil, nil); err != nil || !first {
+		return "", err // a duplicate delivery: the first receipt scheduled the work
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return "", nil // duplicate delivery: the first receipt scheduled the work
-	}
-	issueRef, err := reference(ctx, tx, connectionID, "issue", session.IssueID)
+	issueRef, err := reference(ctx, tx, connectionID, "issue", e.IssueID)
 	if err != nil {
 		return "", err
 	}
-	sessionRef, err := reference(ctx, tx, connectionID, "agent_session", session.SessionID)
+	sessionRef, err := reference(ctx, tx, connectionID, "agent_session", e.SessionID)
 	if err != nil {
 		return "", err
 	}
@@ -67,17 +70,41 @@ func (s Store) ReceiveLinearSession(ctx context.Context, connectionID, deliveryI
 		VALUES ($1, $2) ON CONFLICT DO NOTHING`, workflowID, sessionRef); err != nil {
 		return "", fmt.Errorf("link conversation: %w", err)
 	}
-	params, _ := json.Marshal(AckParams{connectionID, session.SessionID})
-	err = tx.QueryRowContext(ctx, `INSERT INTO jobs (workflow_id, job_key, kind, params, priority)
-		VALUES ($1, 'acknowledge_session:' || $2, 'acknowledge_session', $3, 100)
-		ON CONFLICT (job_key) DO NOTHING RETURNING id`, workflowID, sessionRef, params).Scan(&jobID)
-	if errors.Is(err, sql.ErrNoRows) {
-		jobID, err = "", nil // a different delivery for the same session already scheduled it
-	}
-	if err != nil {
-		return "", fmt.Errorf("schedule acknowledgement: %w", err)
+	params := SessionParams{connectionID, e.SessionID, e.IssueID}
+	if jobID, err = schedule(ctx, tx, workflowID, "acknowledge_session", params, 100); err != nil {
+		return "", err
 	}
 	return jobID, tx.Commit()
+}
+
+// ReceiveSessionPrompted records a follow-up message against the workflow of
+// its session. A message for an unknown session is recorded without one.
+func (s Store) ReceiveSessionPrompted(ctx context.Context, connectionID, deliveryID string, e linear.SessionEvent) error {
+	var workflowID *string
+	err := s.DB.QueryRowContext(ctx, `SELECT c.workflow_id FROM ticket_conversations c
+		JOIN resource_references r ON r.id = c.conversation_reference_id
+		WHERE r.connection_id = $1 AND r.resource_kind = 'agent_session' AND r.external_id = $2`,
+		connectionID, e.SessionID).Scan(&workflowID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	body, _ := json.Marshal(map[string]string{"session_id": e.SessionID, "body": e.Body})
+	_, err = recordDelivery(ctx, s.DB, connectionID, deliveryID, "linear.agent_session.prompted", workflowID, body)
+	return err
+}
+
+type execer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+func recordDelivery(ctx context.Context, db execer, connectionID, deliveryID, kind string, workflowID *string, context []byte) (first bool, err error) {
+	res, err := db.ExecContext(ctx, `INSERT INTO deliveries (connection_id, delivery_id, kind, workflow_id, context)
+		VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING`, connectionID, deliveryID, kind, workflowID, context)
+	if err != nil {
+		return false, fmt.Errorf("record delivery: %w", err)
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
 }
 
 func reference(ctx context.Context, tx *sql.Tx, connectionID, kind, externalID string) (id string, err error) {
@@ -90,20 +117,52 @@ func reference(ctx context.Context, tx *sql.Tx, connectionID, kind, externalID s
 	return id, nil
 }
 
+// schedule adds a job keyed on kind, connection, and session, so each session
+// gets at most one job of each kind. It returns "" if one already exists.
+func schedule(ctx context.Context, tx *sql.Tx, workflowID, kind string, p SessionParams, priority int) (id string, err error) {
+	params, _ := json.Marshal(p)
+	err = tx.QueryRowContext(ctx, `INSERT INTO jobs (workflow_id, job_key, kind, params, priority)
+		VALUES ($1, $2, $3, $4, $5) ON CONFLICT (job_key) DO NOTHING RETURNING id`,
+		workflowID, kind+":"+p.ConnectionID+":"+p.SessionID, kind, params, priority).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("schedule %s: %w", kind, err)
+	}
+	return id, nil
+}
+
 // Job is a leased job. Only the holder of Token can record its outcome.
 type Job struct {
-	ID, Kind, Token string
-	Params          json.RawMessage
+	ID, Kind, Token, WorkflowID string
+	Attempts                    int // including this one
+	Params                      json.RawMessage
 }
+
+const claim = `UPDATE jobs SET lease_token = gen_random_uuid(),
+	lease_expires_at = now() + $2 * interval '1 millisecond', attempts = attempts + 1
+	WHERE id = (SELECT id FROM jobs
+		WHERE status = 'pending' AND ready_at <= now() AND (lease_expires_at IS NULL OR lease_expires_at < now())
+		  AND ($1::uuid IS NULL OR id = $1)
+		ORDER BY priority DESC, ready_at LIMIT 1 FOR UPDATE SKIP LOCKED)
+	RETURNING id, kind, lease_token, COALESCE(workflow_id::text, ''), attempts, params`
 
 // ClaimJob leases one due job by ID. ok is false when it is done, not yet due,
 // or leased by someone else.
-func (s Store) ClaimJob(ctx context.Context, id string, lease time.Duration) (job Job, ok bool, err error) {
-	err = s.DB.QueryRowContext(ctx, `UPDATE jobs
-		SET lease_token = gen_random_uuid(), lease_expires_at = now() + $2 * interval '1 millisecond', attempts = attempts + 1
-		WHERE id = $1 AND status = 'pending' AND ready_at <= now()
-		  AND (lease_expires_at IS NULL OR lease_expires_at < now())
-		RETURNING id, kind, lease_token, params`, id, lease.Milliseconds()).Scan(&job.ID, &job.Kind, &job.Token, &job.Params)
+func (s Store) ClaimJob(ctx context.Context, id string, lease time.Duration) (Job, bool, error) {
+	return s.claim(ctx, &id, lease)
+}
+
+// ClaimDue leases the most urgent due job, including one whose earlier lease
+// expired because its holder stopped.
+func (s Store) ClaimDue(ctx context.Context, lease time.Duration) (Job, bool, error) {
+	return s.claim(ctx, nil, lease)
+}
+
+func (s Store) claim(ctx context.Context, id *string, lease time.Duration) (job Job, ok bool, err error) {
+	err = s.DB.QueryRowContext(ctx, claim, id, lease.Milliseconds()).
+		Scan(&job.ID, &job.Kind, &job.Token, &job.WorkflowID, &job.Attempts, &job.Params)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Job{}, false, nil
 	}
@@ -115,19 +174,54 @@ var ErrLeaseLost = errors.New("job lease lost")
 
 // CompleteJob records the job's effect if the caller still holds the lease.
 func (s Store) CompleteJob(ctx context.Context, job Job, result string) error {
-	return s.release(ctx, `UPDATE jobs SET status = 'done', result = $3, last_error = NULL,
-		lease_token = NULL, lease_expires_at = NULL WHERE id = $1 AND lease_token = $2`, job, result)
+	return s.complete(ctx, job, result, nil)
+}
+
+// CompleteAcknowledgement completes an acknowledge_session job and schedules
+// the session's assessment in the same transaction.
+func (s Store) CompleteAcknowledgement(ctx context.Context, job Job, p SessionParams) error {
+	return s.complete(ctx, job, "acknowledged", func(tx *sql.Tx) error {
+		_, err := schedule(ctx, tx, job.WorkflowID, "assess_session", p, 50)
+		return err
+	})
+}
+
+// CompleteAssessment completes an assess_session job and records intake's decision.
+func (s Store) CompleteAssessment(ctx context.Context, job Job, eligibility string) error {
+	return s.complete(ctx, job, eligibility, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE workflows SET eligibility = $2, updated_at = now() WHERE id = $1`,
+			job.WorkflowID, eligibility)
+		return err
+	})
+}
+
+func (s Store) complete(ctx context.Context, job Job, result string, effect func(*sql.Tx) error) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := release(ctx, tx, `UPDATE jobs SET status = 'done', result = $3, last_error = NULL,
+		lease_token = NULL, lease_expires_at = NULL WHERE id = $1 AND lease_token = $2`, job, result); err != nil {
+		return err
+	}
+	if effect != nil {
+		if err := effect(tx); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // RetryJob releases the lease and makes the job due again after delay.
 func (s Store) RetryJob(ctx context.Context, job Job, cause error, delay time.Duration) error {
-	return s.release(ctx, `UPDATE jobs SET last_error = $3, ready_at = now() + $4 * interval '1 millisecond',
+	return release(ctx, s.DB, `UPDATE jobs SET last_error = $3, ready_at = now() + $4 * interval '1 millisecond',
 		lease_token = NULL, lease_expires_at = NULL WHERE id = $1 AND lease_token = $2`,
 		job, cause.Error(), delay.Milliseconds())
 }
 
-func (s Store) release(ctx context.Context, query string, job Job, args ...any) error {
-	res, err := s.DB.ExecContext(ctx, query, append([]any{job.ID, job.Token}, args...)...)
+func release(ctx context.Context, db execer, query string, job Job, args ...any) error {
+	res, err := db.ExecContext(ctx, query, append([]any{job.ID, job.Token}, args...)...)
 	if err != nil {
 		return err
 	}

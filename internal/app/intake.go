@@ -4,6 +4,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -15,25 +16,40 @@ import (
 
 const (
 	ackDeadline = 8 * time.Second // inside Linear's ten-second window after session creation
-	jobLease    = 30 * time.Second
-	retryDelay  = 10 * time.Second // shortcut: fixed delay, add per-attempt backoff with the worker loop
+	jobTimeout  = 30 * time.Second
+	jobLease    = time.Minute // longer than jobTimeout, so a live holder never loses its lease
+	idlePoll    = time.Second
+)
+
+// Linear is the tracker API intake uses.
+type Linear interface {
+	Acknowledge(ctx context.Context, sessionID string) error
+	Acknowledged(ctx context.Context, sessionID string) (bool, error)
+	Respond(ctx context.Context, sessionID, body string) error
+	ReadDelegation(ctx context.Context, issueID string) (linear.Delegation, error)
+}
+
+const (
+	notDelegatedReply = "I was mentioned but not delegated. Delegate this issue to me when you want me to work on it."
+	projectReply      = "This issue's project isn't connected to me, so I can't work on it."
 )
 
 type Intake struct {
 	Store store.Store
 	// shortcut: one Linear token for every connection; look it up per connection when a second workspace joins.
-	Linear interface {
-		Acknowledge(ctx context.Context, sessionID string) error
-	}
-	Log *slog.Logger
-	wg  sync.WaitGroup
+	Linear Linear
+	Log    *slog.Logger
+	wg     sync.WaitGroup
 }
 
-// ReceiveLinearSession commits the delivery, then acknowledges the session
-// without waiting for a worker. If that attempt fails or the process stops,
-// the job stays pending for a worker to retry.
-func (a *Intake) ReceiveLinearSession(ctx context.Context, connectionID, deliveryID string, s linear.SessionCreated) error {
-	jobID, err := a.Store.ReceiveLinearSession(ctx, connectionID, deliveryID, s)
+// ReceiveLinearSession is the ingress receiver. For a new session it commits
+// the delivery, then acknowledges without waiting for a worker. If that
+// attempt fails or the process stops, the job stays pending for a worker.
+func (a *Intake) ReceiveLinearSession(ctx context.Context, connectionID, deliveryID string, e linear.SessionEvent) error {
+	if e.Action == linear.Prompted {
+		return a.Store.ReceiveSessionPrompted(ctx, connectionID, deliveryID, e)
+	}
+	jobID, err := a.Store.ReceiveSessionCreated(ctx, connectionID, deliveryID, e)
 	if err != nil || jobID == "" {
 		return err
 	}
@@ -48,44 +64,120 @@ func (a *Intake) ReceiveLinearSession(ctx context.Context, connectionID, deliver
 // Wait blocks until immediate acknowledgements started by ReceiveLinearSession finish.
 func (a *Intake) Wait() { a.wg.Wait() }
 
-// RunJob claims one job by ID and records its outcome. It does nothing when
-// the job is done, not yet due, or leased elsewhere.
+// RunJob claims one job by ID and runs it. It does nothing when the job is
+// done, not yet due, or leased elsewhere.
 func (a *Intake) RunJob(jobID string) {
-	log := a.Log.With("job", jobID)
 	job, ok, err := a.Store.ClaimJob(context.Background(), jobID, jobLease)
-	if err != nil || !ok {
-		if err != nil {
-			log.Error("claim job", "error", err)
-		}
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), ackDeadline)
-	runErr := a.run(ctx, job)
-	cancel()
+	a.execute(job, ok, err)
+}
 
-	// Record the outcome even if the provider call used up its deadline.
-	ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if runErr != nil {
-		log.Warn("job failed, will retry", "kind", job.Kind, "error", runErr)
-		err = a.Store.RetryJob(ctx, job, runErr, retryDelay)
-	} else {
-		err = a.Store.CompleteJob(ctx, job, "ok")
-	}
-	if err != nil {
-		log.Error("record job outcome", "error", err) // the lease expires and the job becomes claimable again
+// RunDue claims and runs the most urgent due job. It reports whether one ran.
+func (a *Intake) RunDue(ctx context.Context) bool {
+	job, ok, err := a.Store.ClaimDue(ctx, jobLease)
+	a.execute(job, ok, err)
+	return ok
+}
+
+// Work runs due jobs until ctx ends, polling when the queue is empty.
+func (a *Intake) Work(ctx context.Context) {
+	for ctx.Err() == nil {
+		if a.RunDue(ctx) {
+			continue
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(idlePoll):
+		}
 	}
 }
 
+func (a *Intake) execute(job store.Job, ok bool, claimErr error) {
+	if claimErr != nil {
+		a.Log.Error("claim job", "error", claimErr)
+	}
+	if !ok {
+		return
+	}
+	log := a.Log.With("job", job.ID, "kind", job.Kind, "attempt", job.Attempts)
+	ctx, cancel := context.WithTimeout(context.Background(), jobTimeout)
+	defer cancel()
+	err := a.run(ctx, job)
+	if err == nil {
+		return
+	}
+	if errors.Is(err, store.ErrLeaseLost) {
+		log.Warn("job lease lost; another worker holds it")
+		return
+	}
+	log.Warn("job failed, will retry", "error", err)
+	if err := a.Store.RetryJob(ctx, job, err, backoff(job.Attempts)); err != nil {
+		log.Error("record job retry", "error", err) // the lease expires and the job becomes claimable again
+	}
+}
+
+// backoff doubles from ten seconds up to an hour.
+func backoff(attempts int) time.Duration {
+	d := 10 * time.Second
+	for i := 1; i < attempts && d < time.Hour; i++ {
+		d *= 2
+	}
+	return min(d, time.Hour)
+}
+
 func (a *Intake) run(ctx context.Context, job store.Job) error {
+	var p store.SessionParams
+	if err := json.Unmarshal(job.Params, &p); err != nil {
+		return err
+	}
 	switch job.Kind {
 	case "acknowledge_session":
-		var p store.AckParams
-		if err := json.Unmarshal(job.Params, &p); err != nil {
-			return err
-		}
-		return a.Linear.Acknowledge(ctx, p.SessionID)
+		return a.acknowledge(ctx, job, p)
+	case "assess_session":
+		return a.assess(ctx, job, p)
 	default:
 		return fmt.Errorf("unknown job kind %q", job.Kind)
 	}
+}
+
+func (a *Intake) acknowledge(ctx context.Context, job store.Job, p store.SessionParams) error {
+	ackCtx, cancel := context.WithTimeout(ctx, ackDeadline)
+	defer cancel()
+	// A retry may follow a lost response, so check before posting again.
+	done := false
+	if job.Attempts > 1 {
+		var err error
+		if done, err = a.Linear.Acknowledged(ackCtx, p.SessionID); err != nil {
+			return err
+		}
+	}
+	if !done {
+		if err := a.Linear.Acknowledge(ackCtx, p.SessionID); err != nil {
+			return err
+		}
+	}
+	return a.Store.CompleteAcknowledgement(ctx, job, p)
+}
+
+// assess decides whether intake may work on the issue: it must be delegated
+// to this app, in an allowed project. Mentions and other projects get a reply.
+// shortcut: a lost response can repeat the reply on retry; it is rare and harmless.
+func (a *Intake) assess(ctx context.Context, job store.Job, p store.SessionParams) error {
+	d, err := a.Linear.ReadDelegation(ctx, p.IssueID)
+	if err != nil {
+		return err
+	}
+	eligibility, reply := "delegated", ""
+	if !d.Delegated() {
+		eligibility, reply = "not_delegated", notDelegatedReply
+	} else if allowed, err := a.Store.ProjectAllowed(ctx, p.ConnectionID, d.ProjectID); err != nil {
+		return err
+	} else if !allowed {
+		eligibility, reply = "project_not_allowed", projectReply
+	}
+	if reply != "" {
+		if err := a.Linear.Respond(ctx, p.SessionID, reply); err != nil {
+			return err
+		}
+	}
+	return a.Store.CompleteAssessment(ctx, job, eligibility)
 }

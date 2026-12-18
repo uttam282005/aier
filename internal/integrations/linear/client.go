@@ -17,22 +17,95 @@ type Client struct {
 	HTTP     *http.Client
 }
 
+// AckBody marks the acknowledgement, so a retry can find it among the session's activities.
+const AckBody = "Received. Reading the issue now."
+
 // Acknowledge posts a thought activity so Linear shows the agent as present.
-// shortcut: Linear documents no way to list a session's activities, so a lost
-// response can post a second acknowledgement; add a probe if one appears.
 func (c Client) Acknowledge(ctx context.Context, sessionID string) error {
+	return c.activity(ctx, sessionID, "thought", AckBody)
+}
+
+// Respond posts a response activity, which ends the agent's turn in the session.
+func (c Client) Respond(ctx context.Context, sessionID, body string) error {
+	return c.activity(ctx, sessionID, "response", body)
+}
+
+func (c Client) activity(ctx context.Context, sessionID, kind, body string) error {
 	var out struct {
 		AgentActivityCreate struct{ Success bool } `json:"agentActivityCreate"`
 	}
 	err := c.do(ctx, `mutation($input: AgentActivityCreateInput!) { agentActivityCreate(input: $input) { success } }`,
 		map[string]any{"input": map[string]any{
 			"agentSessionId": sessionID,
-			"content":        map[string]string{"type": "thought", "body": "Received. Reading the issue now."},
+			"content":        map[string]string{"type": kind, "body": body},
 		}}, &out)
 	if err == nil && !out.AgentActivityCreate.Success {
 		err = errors.New("Linear did not create the activity")
 	}
 	return err
+}
+
+// Acknowledged reports whether the session already shows the acknowledgement,
+// so a retry after a lost response does not post it twice.
+func (c Client) Acknowledged(ctx context.Context, sessionID string) (bool, error) {
+	var out struct {
+		AgentSession struct {
+			Activities struct {
+				Edges []struct {
+					Node struct {
+						Content struct{ Body string }
+					}
+				}
+			}
+		} `json:"agentSession"`
+	}
+	// The acknowledgement is the session's first agent activity, so the first page holds it.
+	err := c.do(ctx, `query($id: String!) { agentSession(id: $id) { activities(first: 50) { edges { node {
+		content { ... on AgentActivityThoughtContent { body } } } } } } }`, map[string]any{"id": sessionID}, &out)
+	if err != nil {
+		return false, err
+	}
+	for _, e := range out.AgentSession.Activities.Edges {
+		if e.Node.Content.Body == AckBody {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// Delegation is what intake needs to decide whether it may work on an issue.
+type Delegation struct {
+	AppID, DelegateID, ProjectID string // empty when unset
+}
+
+// Delegated reports whether the issue is delegated to this app.
+func (d Delegation) Delegated() bool { return d.DelegateID != "" && d.DelegateID == d.AppID }
+
+// ReadDelegation fetches the app's own user ID (viewer) and the issue's delegate and project.
+func (c Client) ReadDelegation(ctx context.Context, issueID string) (Delegation, error) {
+	var out struct {
+		Viewer struct{ ID string }
+		Issue  struct {
+			Delegate *struct{ ID string }
+			Project  *struct{ ID string }
+		}
+	}
+	err := c.do(ctx, `query($id: String!) { viewer { id } issue(id: $id) { delegate { id } project { id } } }`,
+		map[string]any{"id": issueID}, &out)
+	if err != nil {
+		return Delegation{}, err
+	}
+	d := Delegation{AppID: out.Viewer.ID}
+	if out.Issue.Delegate != nil {
+		d.DelegateID = out.Issue.Delegate.ID
+	}
+	if out.Issue.Project != nil {
+		d.ProjectID = out.Issue.Project.ID
+	}
+	if d.AppID == "" {
+		return Delegation{}, errors.New("Linear returned no viewer")
+	}
+	return d, nil
 }
 
 func (c Client) do(ctx context.Context, query string, variables map[string]any, out any) error {

@@ -54,13 +54,14 @@ func TestVerify(t *testing.T) {
 	}
 }
 
-func TestParseSessionCreated(t *testing.T) {
+func TestParseSessionEvent(t *testing.T) {
 	raw, err := os.ReadFile("testdata/agent_session_created.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, ok, err := linear.ParseSessionCreated(raw)
-	want := linear.SessionCreated{
+	got, ok, err := linear.ParseSessionEvent(raw)
+	want := linear.SessionEvent{
+		Action:         linear.Created,
 		OrganizationID: "00000000-0000-4000-8000-000000000001",
 		AppUserID:      "00000000-0000-4000-8000-000000000005",
 		SessionID:      "00000000-0000-4000-8000-000000000002",
@@ -69,22 +70,27 @@ func TestParseSessionCreated(t *testing.T) {
 	if err != nil || !ok || got != want {
 		t.Fatalf("fixture = %+v, %t, %v", got, ok, err)
 	}
+	prompted := `{"type":"AgentSessionEvent","action":"prompted","organizationId":"o","agentSession":{"id":"s"},"agentActivity":{"body":"pause"}}`
+	got, ok, err = linear.ParseSessionEvent([]byte(prompted))
+	if err != nil || !ok || got != (linear.SessionEvent{Action: linear.Prompted, OrganizationID: "o", SessionID: "s", Body: "pause"}) {
+		t.Fatalf("prompted = %+v, %t, %v", got, ok, err)
+	}
 	ts := strconv.Itoa(fixtureTime)
 	for _, tc := range []struct {
 		name, body string
-		wantOK     bool
 		wantErr    bool
 	}{
-		{"prompted session", `{"type":"AgentSessionEvent","action":"prompted","webhookTimestamp":` + ts + `}`, false, false},
-		{"other event type", `{"type":"Issue","action":"create","webhookTimestamp":` + ts + `}`, false, false},
-		{"session without issue", `{"type":"AgentSessionEvent","action":"created","organizationId":"o","appUserId":"a","agentSession":{"id":"s"}}`, false, false},
-		{"missing organization", `{"type":"AgentSessionEvent","action":"created","appUserId":"a","agentSession":{"id":"s","issue":{"id":"i"}}}`, false, true},
-		{"not JSON", `{`, false, true},
+		{"other event type", `{"type":"Issue","action":"create","webhookTimestamp":` + ts + `}`, false},
+		{"unknown session action", `{"type":"AgentSessionEvent","action":"archived","organizationId":"o","agentSession":{"id":"s"}}`, false},
+		{"session without issue", `{"type":"AgentSessionEvent","action":"created","organizationId":"o","appUserId":"a","agentSession":{"id":"s"}}`, false},
+		{"missing organization", `{"type":"AgentSessionEvent","action":"created","appUserId":"a","agentSession":{"id":"s","issue":{"id":"i"}}}`, true},
+		{"prompted without session", `{"type":"AgentSessionEvent","action":"prompted","organizationId":"o","agentActivity":{"body":"hi"}}`, true},
+		{"not JSON", `{`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, ok, err := linear.ParseSessionCreated([]byte(tc.body))
-			if ok != tc.wantOK || (err != nil) != tc.wantErr {
-				t.Errorf("ok %t, err %v; want ok %t, err %t", ok, err, tc.wantOK, tc.wantErr)
+			_, ok, err := linear.ParseSessionEvent([]byte(tc.body))
+			if ok || (err != nil) != tc.wantErr {
+				t.Errorf("ok %t, err %v; want ok false, err %t", ok, err, tc.wantErr)
 			}
 		})
 	}

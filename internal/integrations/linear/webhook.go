@@ -1,4 +1,4 @@
-// Package linear holds the Linear payload formats and signature rules.
+// Package linear holds the Linear payload formats, signature rules, and API calls.
 package linear
 
 import (
@@ -43,16 +43,24 @@ func Verify(secret, raw []byte, signature string, now time.Time) error {
 	return nil
 }
 
-// SessionCreated is a new Agent Session on an issue. Linear creates one for a
-// delegation or a mention without saying which, so it never authorizes work by
-// itself: intake reads the issue's current delegate.
-type SessionCreated struct {
-	OrganizationID, AppUserID, SessionID, IssueID string
+const (
+	Created  = "created"  // a new session on an issue, from a delegation or a mention
+	Prompted = "prompted" // a follow-up message in an existing session
+)
+
+// SessionEvent is an Agent Session event the service acts on. A created
+// session never authorizes work by itself: Linear does not say whether it came
+// from a delegation or a mention, so intake reads the issue's delegate.
+type SessionEvent struct {
+	Action, OrganizationID, AppUserID, SessionID string
+	IssueID                                      string // created only
+	Body                                         string // prompted only
 }
 
-// ParseSessionCreated returns ok=false for other events and for sessions that
-// are not attached to an issue.
-func ParseSessionCreated(raw []byte) (s SessionCreated, ok bool, err error) {
+// ParseSessionEvent returns ok=false for other events and for created
+// sessions that are not attached to an issue.
+// The prompted payload's session path is not documented; verify it against a captured delivery.
+func ParseSessionEvent(raw []byte) (e SessionEvent, ok bool, err error) {
 	var event struct {
 		Type           string `json:"type"`
 		Action         string `json:"action"`
@@ -64,16 +72,30 @@ func ParseSessionCreated(raw []byte) (s SessionCreated, ok bool, err error) {
 				ID string `json:"id"`
 			} `json:"issue"`
 		} `json:"agentSession"`
+		AgentActivity struct {
+			Body string `json:"body"`
+		} `json:"agentActivity"`
 	}
 	if err := json.Unmarshal(raw, &event); err != nil {
-		return s, false, err
+		return e, false, err
 	}
-	if event.Type != "AgentSessionEvent" || event.Action != "created" || event.AgentSession.Issue == nil {
-		return s, false, nil
+	if event.Type != "AgentSessionEvent" {
+		return e, false, nil
 	}
-	s = SessionCreated{event.OrganizationID, event.AppUserID, event.AgentSession.ID, event.AgentSession.Issue.ID}
-	if s.OrganizationID == "" || s.AppUserID == "" || s.SessionID == "" || s.IssueID == "" {
-		return SessionCreated{}, false, errors.New("incomplete Linear agent session")
+	e = SessionEvent{Action: event.Action, OrganizationID: event.OrganizationID, AppUserID: event.AppUserID, SessionID: event.AgentSession.ID}
+	switch {
+	case event.Action == Created && event.AgentSession.Issue != nil:
+		e.IssueID = event.AgentSession.Issue.ID
+		if e.AppUserID == "" || e.IssueID == "" {
+			return SessionEvent{}, false, errors.New("incomplete Linear agent session")
+		}
+	case event.Action == Prompted:
+		e.Body = event.AgentActivity.Body
+	default:
+		return SessionEvent{}, false, nil
 	}
-	return s, true, nil
+	if e.OrganizationID == "" || e.SessionID == "" {
+		return SessionEvent{}, false, errors.New("incomplete Linear agent session")
+	}
+	return e, true, nil
 }

@@ -20,11 +20,12 @@ import (
 	"github.com/uttam282005/aier/migrations"
 )
 
-const usage = `usage: aier migrate | serve
+const usage = `usage: aier migrate | serve | worker
 
   migrate  apply database migrations (AIER_DATABASE_URL)
   serve    receive webhooks (AIER_DATABASE_URL, AIER_LINEAR_WEBHOOK_SECRET,
-           AIER_LINEAR_TOKEN, optional AIER_LISTEN_ADDR, default :8080)`
+           AIER_LINEAR_TOKEN, optional AIER_LISTEN_ADDR, default :8080)
+  worker   run due and abandoned jobs (AIER_DATABASE_URL, AIER_LINEAR_TOKEN)`
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -40,7 +41,7 @@ func run(ctx context.Context, args []string) error {
 		fmt.Println(usage)
 		return nil
 	}
-	if len(args) != 1 || (args[0] != "migrate" && args[0] != "serve") {
+	if len(args) != 1 || (args[0] != "migrate" && args[0] != "serve" && args[0] != "worker") {
 		return errors.New(usage)
 	}
 	db, err := openDB()
@@ -55,7 +56,22 @@ func run(ctx context.Context, args []string) error {
 		fmt.Println("database migrations are up to date")
 		return nil
 	}
-	return serve(ctx, db)
+	token := os.Getenv("AIER_LINEAR_TOKEN")
+	if token == "" {
+		return errors.New("AIER_LINEAR_TOKEN is required")
+	}
+	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	intake := &app.Intake{
+		Store:  store.Store{DB: db},
+		Linear: linear.Client{Token: token, Endpoint: "https://api.linear.app/graphql", HTTP: &http.Client{Timeout: 10 * time.Second}},
+		Log:    log,
+	}
+	if args[0] == "worker" {
+		log.Info("working")
+		intake.Work(ctx)
+		return nil
+	}
+	return serve(ctx, db, intake, log)
 }
 
 func openDB() (*sql.DB, error) {
@@ -70,25 +86,17 @@ func openDB() (*sql.DB, error) {
 	return sql.OpenDB(connector), nil
 }
 
-func serve(ctx context.Context, db *sql.DB) error {
-	secret, token := os.Getenv("AIER_LINEAR_WEBHOOK_SECRET"), os.Getenv("AIER_LINEAR_TOKEN")
-	if secret == "" || token == "" {
-		return errors.New("AIER_LINEAR_WEBHOOK_SECRET and AIER_LINEAR_TOKEN are required")
+func serve(ctx context.Context, db *sql.DB, intake *app.Intake, log *slog.Logger) error {
+	secret := os.Getenv("AIER_LINEAR_WEBHOOK_SECRET")
+	if secret == "" {
+		return errors.New("AIER_LINEAR_WEBHOOK_SECRET is required")
 	}
 	addr := os.Getenv("AIER_LISTEN_ADDR")
 	if addr == "" {
 		addr = ":8080"
 	}
-	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
-	st := store.Store{DB: db}
-	intake := &app.Intake{
-		Store:  st,
-		Linear: linear.Client{Token: token, Endpoint: "https://api.linear.app/graphql", HTTP: &http.Client{Timeout: 10 * time.Second}},
-		Log:    log,
-	}
-
 	mux := http.NewServeMux()
-	mux.Handle("POST /webhooks/linear", ingress.Linear([]byte(secret), st.LinearConnection, intake.ReceiveLinearSession, log))
+	mux.Handle("POST /webhooks/linear", ingress.Linear([]byte(secret), intake.Store.LinearConnection, intake.ReceiveLinearSession, log))
 	mux.HandleFunc("GET /healthz", func(http.ResponseWriter, *http.Request) {})
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		if err := db.PingContext(r.Context()); err != nil {

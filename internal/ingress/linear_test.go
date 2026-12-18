@@ -63,7 +63,7 @@ func TestLinearWebhook(t *testing.T) {
 			resolve := func(_ context.Context, org string) (string, bool, error) {
 				return "conn-1", org == "org-1", tc.resolveErr
 			}
-			receive := func(_ context.Context, conn, delivery string, s linear.SessionCreated) error {
+			receive := func(_ context.Context, conn, delivery string, s linear.SessionEvent) error {
 				received++
 				if conn != "conn-1" || delivery != "delivery-1" || s.IssueID != "issue-1" || s.SessionID != "session-1" {
 					t.Errorf("received %s %s %+v", conn, delivery, s)

@@ -1,6 +1,6 @@
 # AI engineer
 
-AI engineer is a Go service under development for taking delegated Linear tickets through verified GitHub merges. It currently receives Linear Agent Session webhooks, records each delivery with its workflow and acknowledgement job in PostgreSQL, and acknowledges the session in Linear (Phase 1). See the [implementation plan](IMPLEMENTATION_PLAN.md) and [system design](SYSTEM_DESIGN.md).
+AI engineer is a Go service under development for taking delegated Linear tickets through verified GitHub merges. Phase 1 is complete: it receives Linear Agent Session webhooks, records each delivery with its workflow and jobs in PostgreSQL, acknowledges the session within Linear's ten-second window, and checks that the issue is delegated to the app in an allowed project. Mentions and other projects get a reply. Follow-up messages are recorded against their workflow. See the [implementation plan](IMPLEMENTATION_PLAN.md) and [system design](SYSTEM_DESIGN.md).
 
 ## Build and run the fixture tests
 
@@ -22,6 +22,7 @@ export AIER_LINEAR_WEBHOOK_SECRET=...           # the Linear webhook's signing s
 export AIER_LINEAR_TOKEN=...                    # OAuth access token issued with actor=app
 aier migrate
 aier serve                                       # listens on AIER_LISTEN_ADDR, default :8080
+aier worker                                      # in a second process: retries and recovers jobs
 ```
 
 Point the Linear webhook at `POST /webhooks/linear`. `GET /healthz` reports the process and `GET /readyz` the database. Deliveries are accepted only from a configured Linear workspace. Until there is setup tooling, add one with SQL:
@@ -30,7 +31,12 @@ Point the Linear webhook at `POST /webhooks/linear`. `GET /healthz` reports the 
 WITH i AS (INSERT INTO installations DEFAULT VALUES RETURNING id)
 INSERT INTO integration_connections (installation_id, provider, role, external_account_id)
 SELECT id, 'linear', 'tracker', '<Linear organization ID>' FROM i;
+
+UPDATE integration_connections SET allowed_project_ids = '{<Linear project ID>}'
+WHERE provider = 'linear' AND external_account_id = '<Linear organization ID>';
 ```
+
+The agent works only on issues delegated to it in an allowed project. An empty list allows none.
 
 ## Verify migrations on a disposable PostgreSQL database
 

@@ -19,7 +19,7 @@ import (
 func Linear(
 	secret []byte,
 	resolve func(ctx context.Context, organizationID string) (connectionID string, ok bool, err error),
-	receive func(ctx context.Context, connectionID, deliveryID string, s linear.SessionCreated) error,
+	receive func(ctx context.Context, connectionID, deliveryID string, s linear.SessionEvent) error,
 	log *slog.Logger,
 ) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -44,14 +44,14 @@ func Linear(
 			return
 		}
 		log := log.With("delivery", deliveryID)
-		session, ok, err := linear.ParseSessionCreated(raw)
+		session, ok, err := linear.ParseSessionEvent(raw)
 		if err != nil {
 			log.Error("unreadable Linear delivery", "error", err)
 			http.Error(w, "invalid payload", http.StatusBadRequest)
 			return
 		}
 		if !ok {
-			log.Info("ignored Linear delivery: not a new agent session on an issue")
+			log.Info("ignored Linear delivery: not an agent session event the service handles")
 			return
 		}
 		connectionID, known, err := resolve(r.Context(), session.OrganizationID)

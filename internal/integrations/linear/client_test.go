@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 
 	"github.com/uttam282005/aier/internal/integrations/linear"
@@ -45,5 +46,57 @@ func TestAcknowledge(t *testing.T) {
 				t.Errorf("Acknowledge = %v, want error %t", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+func replying(t *testing.T, reply string) linear.Client {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(reply)) }))
+	t.Cleanup(srv.Close)
+	return linear.Client{Token: "tok", Endpoint: srv.URL, HTTP: srv.Client()}
+}
+
+func TestReadDelegation(t *testing.T) {
+	ctx := context.Background()
+	d, err := replying(t, `{"data":{"viewer":{"id":"app"},"issue":{"delegate":{"id":"app"},"project":{"id":"p"}}}}`).ReadDelegation(ctx, "i")
+	if err != nil || !d.Delegated() || d.ProjectID != "p" {
+		t.Fatalf("delegated issue = %+v, %v", d, err)
+	}
+	d, err = replying(t, `{"data":{"viewer":{"id":"app"},"issue":{"delegate":null,"project":null}}}`).ReadDelegation(ctx, "i")
+	if err != nil || d.Delegated() || d.ProjectID != "" {
+		t.Fatalf("undelegated issue = %+v, %v", d, err)
+	}
+	d, _ = replying(t, `{"data":{"viewer":{"id":"app"},"issue":{"delegate":{"id":"someone-else"}}}}`).ReadDelegation(ctx, "i")
+	if d.Delegated() {
+		t.Fatal("issue delegated to another agent counted as ours")
+	}
+	if _, err := replying(t, `{"data":{"viewer":null,"issue":{}}}`).ReadDelegation(ctx, "i"); err == nil {
+		t.Fatal("missing viewer accepted")
+	}
+}
+
+func TestAcknowledged(t *testing.T) {
+	page := func(bodies ...string) string {
+		edges := ""
+		for i, b := range bodies {
+			if i > 0 {
+				edges += ","
+			}
+			edges += `{"node":{"content":{"body":` + strconv.Quote(b) + `}}}`
+		}
+		return `{"data":{"agentSession":{"activities":{"edges":[` + edges + `]}}}}`
+	}
+	for _, tc := range []struct {
+		reply string
+		want  bool
+	}{
+		{page("Someone asked a question", linear.AckBody), true},
+		{page("Someone asked a question"), false},
+		{page(), false},
+	} {
+		got, err := replying(t, tc.reply).Acknowledged(context.Background(), "s")
+		if err != nil || got != tc.want {
+			t.Errorf("Acknowledged(%s) = %t, %v; want %t", tc.reply, got, err, tc.want)
+		}
 	}
 }

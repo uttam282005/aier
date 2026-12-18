@@ -69,7 +69,7 @@ func TestParseSessionEvent(t *testing.T) {
 	if err != nil || !ok || got != want {
 		t.Fatalf("fixture = %+v, %t, %v", got, ok, err)
 	}
-	prompted := `{"type":"AgentSessionEvent","action":"prompted","organizationId":"o","agentSession":{"id":"s"},"agentActivity":{"body":"pause"}}`
+	prompted := `{"type":"AgentSessionEvent","action":"prompted","organizationId":"o","agentSession":{"id":"s"},"agentActivity":{"content":{"type":"prompt","body":"pause"}}}`
 	got, ok, err = linear.ParseSessionEvent([]byte(prompted))
 	if err != nil || !ok || got != (linear.SessionEvent{Action: linear.Prompted, OrganizationID: "o", SessionID: "s", Body: "pause"}) {
 		t.Fatalf("prompted = %+v, %t, %v", got, ok, err)
@@ -87,7 +87,7 @@ func TestParseSessionEvent(t *testing.T) {
 		{"unknown session action", `{"type":"AgentSessionEvent","action":"archived","organizationId":"o","agentSession":{"id":"s"}}`, false},
 		{"session without issue", `{"type":"AgentSessionEvent","action":"created","organizationId":"o","appUserId":"a","agentSession":{"id":"s"}}`, false},
 		{"missing organization", `{"type":"AgentSessionEvent","action":"created","appUserId":"a","agentSession":{"id":"s","issue":{"id":"i"}}}`, true},
-		{"prompted without session", `{"type":"AgentSessionEvent","action":"prompted","organizationId":"o","agentActivity":{"body":"hi"}}`, true},
+		{"prompted without session", `{"type":"AgentSessionEvent","action":"prompted","organizationId":"o","agentActivity":{"content":{"type":"prompt","body":"hi"}}}`, true},
 		{"not JSON", `{`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

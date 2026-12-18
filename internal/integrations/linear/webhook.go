@@ -59,7 +59,6 @@ type SessionEvent struct {
 
 // ParseSessionEvent returns ok=false for other events and for created
 // sessions that are not attached to an issue.
-// The prompted payload's session path is not documented; verify it against a captured delivery.
 func ParseSessionEvent(raw []byte) (e SessionEvent, ok bool, err error) {
 	var event struct {
 		Type           string `json:"type"`
@@ -72,7 +71,9 @@ func ParseSessionEvent(raw []byte) (e SessionEvent, ok bool, err error) {
 			} `json:"issue"`
 		} `json:"agentSession"`
 		AgentActivity struct {
-			Body string `json:"body"`
+			Content struct {
+				Body string `json:"body"`
+			} `json:"content"`
 		} `json:"agentActivity"`
 	}
 	if err := json.Unmarshal(raw, &event); err != nil {
@@ -89,7 +90,7 @@ func ParseSessionEvent(raw []byte) (e SessionEvent, ok bool, err error) {
 			return SessionEvent{}, false, errors.New("incomplete Linear agent session")
 		}
 	case event.Action == Prompted:
-		e.Body = event.AgentActivity.Body
+		e.Body = event.AgentActivity.Content.Body
 	default:
 		return SessionEvent{}, false, nil
 	}

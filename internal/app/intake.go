@@ -22,12 +22,15 @@ const (
 	staleAfter  = 30 * time.Minute // Linear marks a session stale after 30 minutes without activity
 )
 
-// Linear is the tracker API intake uses.
+// Linear is the tracker API the workflow uses.
 type Linear interface {
 	Acknowledge(ctx context.Context, sessionID string) error
-	Acknowledged(ctx context.Context, sessionID string) (bool, error)
+	Posted(ctx context.Context, sessionID, marker string) (bool, error)
+	Think(ctx context.Context, sessionID, body string) error
 	Respond(ctx context.Context, sessionID, body string) error
 	ReadDelegation(ctx context.Context, issueID string) (linear.Delegation, error)
+	ReadIssue(ctx context.Context, issueID string) (linear.Issue, error)
+	MoveIssue(ctx context.Context, issueID, stateType string) error
 }
 
 const (
@@ -41,8 +44,12 @@ type Intake struct {
 	Store store.Store
 	// shortcut: one Linear token for every connection; look it up per connection when a second workspace joins.
 	Linear Linear
-	Log    *slog.Logger
-	wg     sync.WaitGroup
+	GitHub CodeHost
+	Agent  Agent
+	// shortcut: one pilot repository for every ticket; map it per Linear project when a second repository joins.
+	Repository string
+	Log        *slog.Logger
+	wg         sync.WaitGroup
 }
 
 // ReceiveLinearSession is the ingress receiver. It commits the delivery, then
@@ -103,7 +110,15 @@ func (a *Intake) execute(job store.Job, ok bool, claimErr error) {
 		return
 	}
 	log := a.Log.With("job", job.ID, "kind", job.Kind, "attempt", job.Attempts)
-	ctx, cancel := context.WithTimeout(context.Background(), jobTimeout)
+	timeout := jobTimeout
+	if t, ok := longJobs[job.Kind]; ok {
+		timeout = t
+		if err := a.Store.ExtendLease(context.Background(), job, t+time.Minute); err != nil {
+			log.Warn("extend lease", "error", err)
+			return
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	err := a.run(ctx, job)
 	if err == nil {
@@ -140,6 +155,14 @@ func (a *Intake) run(ctx context.Context, job store.Job) error {
 		return a.assess(ctx, job, p)
 	case "answer_prompt":
 		return a.answer(ctx, job, p)
+	case "run_attempt":
+		return a.attempt(ctx, job, p)
+	case "publish_change":
+		return a.publish(ctx, job, p)
+	case "watch_pull_request":
+		return a.watch(ctx, job, p)
+	case "complete_change":
+		return a.completeChange(ctx, job, p)
 	default:
 		return fmt.Errorf("unknown job kind %q", job.Kind)
 	}
@@ -157,7 +180,7 @@ func (a *Intake) acknowledge(ctx context.Context, job store.Job, p store.Session
 	done := false
 	if job.Attempts > 1 {
 		var err error
-		if done, err = a.Linear.Acknowledged(ackCtx, p.SessionID); err != nil {
+		if done, err = a.Linear.Posted(ackCtx, p.SessionID, linear.AckBody); err != nil {
 			return err
 		}
 	}
@@ -190,7 +213,7 @@ func (a *Intake) assess(ctx context.Context, job store.Job, p store.SessionParam
 			return err
 		}
 	}
-	return a.Store.CompleteAssessment(ctx, job, eligibility)
+	return a.Store.CompleteAssessment(ctx, job, p, eligibility)
 }
 
 // answer replies to a follow-up message. A reply older than Linear's stale

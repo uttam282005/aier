@@ -1,0 +1,232 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/uttam282005/aier/internal/integrations/github"
+	"github.com/uttam282005/aier/internal/runner"
+	"github.com/uttam282005/aier/internal/store"
+)
+
+// longJobs get more time than jobTimeout, with a lease extended to match.
+// shortcut: the worker runs one job at a time, so an attempt delays other
+// worker jobs; acknowledgements and answers still run at once in serve.
+var longJobs = map[string]time.Duration{
+	"run_attempt":    25 * time.Minute,
+	"publish_change": 3 * time.Minute,
+}
+
+const (
+	maxAgentRuns = 2       // an agent failure is retried once, then reported
+	maxPatch     = 1 << 20 // larger changes are out of scope for one pilot PR
+)
+
+// CodeHost is the GitHub API the change workflow uses.
+type CodeHost interface {
+	Checkout(ctx context.Context, repo, dir, ref string) (string, error)
+	Commit(ctx context.Context, dir, patch, message string, at time.Time) (string, error)
+	Push(ctx context.Context, dir, branch string) error
+	DefaultBranch(ctx context.Context, repo string) (string, error)
+	FindPullRequest(ctx context.Context, repo, branch string) (github.PullRequest, bool, error)
+	CreatePullRequest(ctx context.Context, repo string, pr github.NewPullRequest) (github.PullRequest, error)
+	GetPullRequest(ctx context.Context, repo string, number int) (github.PullRequest, error)
+	EnableAutoMerge(ctx context.Context, nodeID, headSHA string) error
+	Merge(ctx context.Context, repo string, number int, headSHA string) error
+}
+
+// Agent runs a coding attempt on a checkout.
+type Agent interface {
+	Run(ctx context.Context, dir, prompt string) (runner.Result, error)
+}
+
+// attempt runs the agent on a fresh checkout of the default branch and keeps
+// its patch. The checkout never holds a GitHub credential.
+func (a *Intake) attempt(ctx context.Context, job store.Job, p store.SessionParams) error {
+	issue, err := a.Linear.ReadIssue(ctx, p.IssueID)
+	if err != nil {
+		return err
+	}
+	if err := a.Linear.MoveIssue(ctx, p.IssueID, "started"); err != nil {
+		return err
+	}
+	// shortcut: a retried attempt posts this progress note again.
+	if err := a.Linear.Think(ctx, p.SessionID, "Working on "+issue.Identifier+": the coding agent is making the change."); err != nil {
+		return err
+	}
+	dir, err := os.MkdirTemp("", "aier-attempt-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	base, err := a.GitHub.Checkout(ctx, a.Repository, dir, "HEAD")
+	if err != nil {
+		return err
+	}
+	res, err := a.Agent.Run(ctx, dir, runner.Prompt(issue.Identifier, issue.Title, issue.Description))
+	if err != nil {
+		if job.Attempts < maxAgentRuns {
+			return err
+		}
+		return a.stop(ctx, job, p, "agent_failed", "The coding agent failed twice, so I stopped. Last error: "+err.Error())
+	}
+	switch {
+	case res.Patch == "":
+		return a.stop(ctx, job, p, "no_change", strings.TrimSpace(res.Summary+"\n\nI made no code change, so there is nothing to review."))
+	case len(res.Patch) > maxPatch:
+		return a.stop(ctx, job, p, "patch_too_large", "The change came out larger than one pull request should be, so I stopped.")
+	case strings.Contains(res.Patch, " a/.github/workflows/") || strings.Contains(res.Patch, " b/.github/workflows/"):
+		return a.stop(ctx, job, p, "changes_ci", "The change edits CI workflows, which I am not allowed to change, so I stopped.")
+	}
+	attempt := store.Attempt{BaseSHA: base, Patch: res.Patch, Summary: res.Summary, Usage: res.Usage}
+	return a.Store.CompleteAttempt(ctx, job, p, attempt, a.Repository, "aier/"+strings.ToLower(issue.Identifier))
+}
+
+// stop tells the session why the work stopped and suspends the workflow.
+func (a *Intake) stop(ctx context.Context, job store.Job, p store.SessionParams, result, reply string) error {
+	if err := a.Linear.Respond(ctx, p.SessionID, reply); err != nil {
+		return err
+	}
+	return a.Store.StopWorkflow(ctx, job, result)
+}
+
+// publish pushes the attempt's commit, opens or finds its PR, links it in
+// Linear, and turns on auto-merge pinned to that commit. Every step checks
+// what already happened, so a retry after a lost response repeats nothing.
+func (a *Intake) publish(ctx context.Context, job store.Job, p store.SessionParams) error {
+	c, err := a.Store.LoadChange(ctx, job.WorkflowID)
+	if err != nil {
+		return err
+	}
+	issue, err := a.Linear.ReadIssue(ctx, p.IssueID)
+	if err != nil {
+		return err
+	}
+	dir, err := os.MkdirTemp("", "aier-publish-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	if _, err := a.GitHub.Checkout(ctx, c.Repository, dir, c.BaseSHA); err != nil {
+		return err
+	}
+	// The commit time is the attempt's, so this is the same SHA on every retry.
+	head, err := a.GitHub.Commit(ctx, dir, c.Patch, issue.Identifier+": "+issue.Title, c.AttemptAt)
+	if err != nil {
+		return err
+	}
+
+	pr, found, err := a.GitHub.FindPullRequest(ctx, c.Repository, c.Branch)
+	if err != nil {
+		return err
+	}
+	if found && pr.HeadSHA != head {
+		return a.stop(ctx, job, p, "head_moved", fmt.Sprintf(
+			"Someone pushed to %s after my change, so I won't merge it on my earlier checks: %s", c.Branch, pr.URL))
+	}
+	if !found {
+		if err := a.GitHub.Push(ctx, dir, c.Branch); err != nil {
+			return err
+		}
+		base, err := a.GitHub.DefaultBranch(ctx, c.Repository)
+		if err != nil {
+			return err
+		}
+		if pr, err = a.GitHub.CreatePullRequest(ctx, c.Repository, github.NewPullRequest{
+			Title: issue.Identifier + ": " + issue.Title,
+			Body:  c.Summary + "\n\n---\nLinear: " + issue.URL + "\nOpened by aier. GitHub merges it once the required checks pass.",
+			Head:  c.Branch, Base: base,
+		}); err != nil {
+			return err
+		}
+	}
+	if err := a.Store.RecordPullRequest(ctx, job.WorkflowID, pr, head); err != nil {
+		return err
+	}
+	if posted, err := a.Linear.Posted(ctx, p.SessionID, pr.URL); err != nil {
+		return err
+	} else if !posted {
+		if err := a.Linear.Respond(ctx, p.SessionID, "Opened "+pr.URL+". GitHub merges it once CI passes.\n\n"+c.Summary); err != nil {
+			return err
+		}
+	}
+	if !pr.AutoMerge {
+		err := a.GitHub.EnableAutoMerge(ctx, pr.NodeID, head)
+		if errors.Is(err, github.ErrNothingToWaitFor) {
+			err = a.GitHub.Merge(ctx, c.Repository, pr.Number, head)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return a.Store.CompletePublish(ctx, job, p)
+}
+
+// watch polls the PR in case its merge webhook never arrives.
+func (a *Intake) watch(ctx context.Context, job store.Job, p store.SessionParams) error {
+	c, err := a.Store.LoadChange(ctx, job.WorkflowID)
+	if err != nil {
+		return err
+	}
+	pr, err := a.GitHub.GetPullRequest(ctx, c.Repository, c.PRNumber)
+	if err != nil {
+		return err
+	}
+	switch {
+	case pr.Merged:
+		return a.Store.CompleteWatch(ctx, job, p, true)
+	case pr.State == "closed":
+		if err := a.Linear.Respond(ctx, p.SessionID, pr.URL+" was closed without merging, so I stopped."); err != nil {
+			return err
+		}
+		return a.Store.CompleteWatch(ctx, job, p, false)
+	}
+	return a.Store.DeferJob(ctx, job, 2*time.Minute)
+}
+
+// completeChange confirms the merge with GitHub, then posts the evidence,
+// then sets the issue to Done, in that order.
+func (a *Intake) completeChange(ctx context.Context, job store.Job, p store.SessionParams) error {
+	c, err := a.Store.LoadChange(ctx, job.WorkflowID)
+	if err != nil {
+		return err
+	}
+	pr, err := a.GitHub.GetPullRequest(ctx, c.Repository, c.PRNumber)
+	if err != nil {
+		return err
+	}
+	if !pr.Merged {
+		return fmt.Errorf("GitHub does not show %s as merged yet", pr.URL)
+	}
+	marker := "Merged " + pr.URL
+	if posted, err := a.Linear.Posted(ctx, p.SessionID, marker); err != nil {
+		return err
+	} else if !posted {
+		if err := a.Linear.Respond(ctx, p.SessionID, fmt.Sprintf("%s as %.7s after CI passed. Moving this issue to Done.", marker, pr.MergeSHA)); err != nil {
+			return err
+		}
+	}
+	if err := a.Linear.MoveIssue(ctx, p.IssueID, "completed"); err != nil {
+		return err
+	}
+	return a.Store.CompleteMerge(ctx, job, pr.MergeSHA)
+}
+
+// ReceivePullRequestMerged is the GitHub ingress receiver. It commits the
+// delivery and completion job, then completes the ticket without waiting for a worker.
+func (a *Intake) ReceivePullRequestMerged(ctx context.Context, connectionID, deliveryID string, m github.MergedPullRequest) error {
+	jobID, err := a.Store.ReceivePullRequestMerged(ctx, connectionID, deliveryID, m)
+	if err != nil || jobID == "" {
+		return err
+	}
+	a.wg.Add(1)
+	go func() {
+		defer a.wg.Done()
+		a.RunJob(jobID)
+	}()
+	return nil
+}

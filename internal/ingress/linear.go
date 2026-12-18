@@ -23,14 +23,8 @@ func Linear(
 	log *slog.Logger,
 ) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
-		if err != nil {
-			var tooLarge *http.MaxBytesError
-			if errors.As(err, &tooLarge) {
-				http.Error(w, "payload too large", http.StatusRequestEntityTooLarge)
-				return
-			}
-			http.Error(w, "invalid body", http.StatusBadRequest)
+		raw, ok := readBody(w, r, 1<<20)
+		if !ok {
 			return
 		}
 		if err := linear.Verify(secret, raw, r.Header.Get("Linear-Signature"), time.Now()); err != nil {
@@ -70,4 +64,19 @@ func Linear(
 			return
 		}
 	})
+}
+
+// readBody reads at most limit bytes, answering 413 or 400 itself when it cannot.
+func readBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, bool) {
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			http.Error(w, "payload too large", http.StatusRequestEntityTooLarge)
+		} else {
+			http.Error(w, "invalid body", http.StatusBadRequest)
+		}
+		return nil, false
+	}
+	return raw, true
 }

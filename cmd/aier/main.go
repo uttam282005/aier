@@ -9,13 +9,16 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
 	"github.com/lib/pq"
 	"github.com/uttam282005/aier/internal/app"
 	"github.com/uttam282005/aier/internal/ingress"
+	"github.com/uttam282005/aier/internal/integrations/github"
 	"github.com/uttam282005/aier/internal/integrations/linear"
+	"github.com/uttam282005/aier/internal/runner"
 	"github.com/uttam282005/aier/internal/store"
 	"github.com/uttam282005/aier/migrations"
 )
@@ -23,9 +26,14 @@ import (
 const usage = `usage: aier migrate | serve | worker
 
   migrate  apply database migrations (AIER_DATABASE_URL)
-  serve    receive webhooks (AIER_DATABASE_URL, AIER_LINEAR_WEBHOOK_SECRET,
-           AIER_LINEAR_TOKEN, optional AIER_LISTEN_ADDR, default :8080)
-  worker   run due and abandoned jobs (AIER_DATABASE_URL, AIER_LINEAR_TOKEN)`
+  serve    receive webhooks (adds AIER_LINEAR_WEBHOOK_SECRET, AIER_GITHUB_WEBHOOK_SECRET,
+           optional AIER_LISTEN_ADDR, default :8080)
+  worker   run due and abandoned jobs, including coding attempts (adds optional
+           AIER_RUNNER_IMAGE, default aier-runner:dev, and AIER_CODEX_AUTH_FILE,
+           default ~/.codex/auth.json)
+
+serve and worker both need AIER_DATABASE_URL, AIER_LINEAR_TOKEN, AIER_GITHUB_APP_ID,
+AIER_GITHUB_INSTALLATION_ID, AIER_GITHUB_PRIVATE_KEY_FILE, and AIER_GITHUB_REPOSITORY (owner/name).`
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -60,11 +68,22 @@ func run(ctx context.Context, args []string) error {
 	if token == "" {
 		return errors.New("AIER_LINEAR_TOKEN is required")
 	}
+	gh, repo, err := gitHubApp()
+	if err != nil {
+		return err
+	}
+	home, _ := os.UserHomeDir()
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	intake := &app.Intake{
-		Store:  store.Store{DB: db},
-		Linear: linear.Client{Token: token, Endpoint: "https://api.linear.app/graphql", HTTP: &http.Client{Timeout: 10 * time.Second}},
-		Log:    log,
+		Store:      store.Store{DB: db},
+		Linear:     linear.Client{Token: token, Endpoint: "https://api.linear.app/graphql", HTTP: &http.Client{Timeout: 10 * time.Second}},
+		GitHub:     gh,
+		Repository: repo,
+		Agent: runner.Codex{
+			Image:    envOr("AIER_RUNNER_IMAGE", "aier-runner:dev"),
+			AuthFile: envOr("AIER_CODEX_AUTH_FILE", filepath.Join(home, ".codex", "auth.json")),
+		},
+		Log: log,
 	}
 	if args[0] == "worker" {
 		log.Info("working")
@@ -72,6 +91,32 @@ func run(ctx context.Context, args []string) error {
 		return nil
 	}
 	return serve(ctx, db, intake, log)
+}
+
+func gitHubApp() (*github.App, string, error) {
+	vars := map[string]string{}
+	for _, name := range []string{"AIER_GITHUB_APP_ID", "AIER_GITHUB_INSTALLATION_ID", "AIER_GITHUB_PRIVATE_KEY_FILE", "AIER_GITHUB_REPOSITORY"} {
+		if vars[name] = os.Getenv(name); vars[name] == "" {
+			return nil, "", fmt.Errorf("%s is required", name)
+		}
+	}
+	pem, err := os.ReadFile(vars["AIER_GITHUB_PRIVATE_KEY_FILE"])
+	if err != nil {
+		return nil, "", fmt.Errorf("read GitHub App key: %w", err)
+	}
+	key, err := github.ParseKey(pem)
+	if err != nil {
+		return nil, "", err
+	}
+	return &github.App{ID: vars["AIER_GITHUB_APP_ID"], Key: key, InstallationID: vars["AIER_GITHUB_INSTALLATION_ID"],
+		API: "https://api.github.com", HTTP: &http.Client{Timeout: 20 * time.Second}}, vars["AIER_GITHUB_REPOSITORY"], nil
+}
+
+func envOr(name, fallback string) string {
+	if v := os.Getenv(name); v != "" {
+		return v
+	}
+	return fallback
 }
 
 func openDB() (*sql.DB, error) {
@@ -91,12 +136,17 @@ func serve(ctx context.Context, db *sql.DB, intake *app.Intake, log *slog.Logger
 	if secret == "" {
 		return errors.New("AIER_LINEAR_WEBHOOK_SECRET is required")
 	}
+	ghSecret := os.Getenv("AIER_GITHUB_WEBHOOK_SECRET")
+	if ghSecret == "" {
+		return errors.New("AIER_GITHUB_WEBHOOK_SECRET is required")
+	}
 	addr := os.Getenv("AIER_LISTEN_ADDR")
 	if addr == "" {
 		addr = ":8080"
 	}
 	mux := http.NewServeMux()
 	mux.Handle("POST /webhooks/linear", ingress.Linear([]byte(secret), intake.Store.LinearConnection, intake.ReceiveLinearSession, log))
+	mux.Handle("POST /webhooks/github", ingress.GitHub([]byte(ghSecret), intake.Store.GitHubConnection, intake.ReceivePullRequestMerged, log))
 	mux.HandleFunc("GET /healthz", func(http.ResponseWriter, *http.Request) {})
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		if err := db.PingContext(r.Context()); err != nil {

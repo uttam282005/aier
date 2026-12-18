@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 )
 
 // Client calls Linear's GraphQL API as the installed app.
@@ -23,6 +24,11 @@ const AckBody = "Received. Reading the issue now."
 // Acknowledge posts a thought activity so Linear shows the agent as present.
 func (c Client) Acknowledge(ctx context.Context, sessionID string) error {
 	return c.activity(ctx, sessionID, "thought", AckBody)
+}
+
+// Think posts a thought activity: progress that keeps the session active.
+func (c Client) Think(ctx context.Context, sessionID, body string) error {
+	return c.activity(ctx, sessionID, "thought", body)
 }
 
 // Respond posts a response activity, which ends the agent's turn in the session.
@@ -45,9 +51,9 @@ func (c Client) activity(ctx context.Context, sessionID, kind, body string) erro
 	return err
 }
 
-// Acknowledged reports whether the session already shows the acknowledgement,
-// so a retry after a lost response does not post it twice.
-func (c Client) Acknowledged(ctx context.Context, sessionID string) (bool, error) {
+// Posted reports whether one of the session's agent activities contains
+// marker, so a retry after a lost response does not post it twice.
+func (c Client) Posted(ctx context.Context, sessionID, marker string) (bool, error) {
 	var out struct {
 		AgentSession struct {
 			Activities struct {
@@ -59,18 +65,79 @@ func (c Client) Acknowledged(ctx context.Context, sessionID string) (bool, error
 			}
 		} `json:"agentSession"`
 	}
-	// The acknowledgement is the session's first agent activity, so the first page holds it.
-	err := c.do(ctx, `query($id: String!) { agentSession(id: $id) { activities(first: 50) { edges { node {
-		content { ... on AgentActivityThoughtContent { body } } } } } } }`, map[string]any{"id": sessionID}, &out)
+	// shortcut: reads the first 100 activities, enough for one pilot session.
+	err := c.do(ctx, `query($id: String!) { agentSession(id: $id) { activities(first: 100) { edges { node {
+		content { ... on AgentActivityThoughtContent { body } ... on AgentActivityResponseContent { body } } } } } } }`,
+		map[string]any{"id": sessionID}, &out)
 	if err != nil {
 		return false, err
 	}
 	for _, e := range out.AgentSession.Activities.Edges {
-		if e.Node.Content.Body == AckBody {
+		if strings.Contains(e.Node.Content.Body, marker) {
 			return true, nil
 		}
 	}
 	return false, nil
+}
+
+// Issue is the ticket context a coding attempt needs.
+type Issue struct {
+	Identifier, Title, Description, URL string
+}
+
+// ReadIssue fetches the issue's identifier, text, and link.
+func (c Client) ReadIssue(ctx context.Context, issueID string) (Issue, error) {
+	var out struct{ Issue Issue }
+	err := c.do(ctx, `query($id: String!) { issue(id: $id) { identifier title description url } }`,
+		map[string]any{"id": issueID}, &out)
+	if err == nil && out.Issue.Identifier == "" {
+		err = errors.New("Linear returned no issue")
+	}
+	return out.Issue, err
+}
+
+// MoveIssue sets the issue to its team's first workflow state of stateType
+// ("started" or "completed"). It does nothing when the issue already has that type.
+func (c Client) MoveIssue(ctx context.Context, issueID, stateType string) error {
+	var out struct {
+		Issue struct {
+			State struct{ Type string }
+			Team  struct {
+				States struct {
+					Nodes []struct {
+						ID       string
+						Type     string
+						Position float64
+					}
+				}
+			}
+		}
+	}
+	if err := c.do(ctx, `query($id: String!) { issue(id: $id) { state { type } team { states { nodes { id type position } } } } }`,
+		map[string]any{"id": issueID}, &out); err != nil {
+		return err
+	}
+	if out.Issue.State.Type == stateType {
+		return nil
+	}
+	target, best := "", 0.0
+	for _, s := range out.Issue.Team.States.Nodes {
+		if s.Type == stateType && (target == "" || s.Position < best) {
+			target, best = s.ID, s.Position
+		}
+	}
+	if target == "" {
+		return fmt.Errorf("Linear team has no %s state", stateType)
+	}
+	var res struct {
+		IssueUpdate struct{ Success bool } `json:"issueUpdate"`
+	}
+	err := c.do(ctx, `mutation($id: String!, $state: String!) { issueUpdate(id: $id, input: {stateId: $state}) { success } }`,
+		map[string]any{"id": issueID, "state": target}, &res)
+	if err == nil && !res.IssueUpdate.Success {
+		err = errors.New("Linear did not update the issue")
+	}
+	return err
 }
 
 // Delegation is what intake needs to decide whether it may work on an issue.

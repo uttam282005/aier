@@ -3,9 +3,11 @@ package linear_test
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/uttam282005/aier/internal/integrations/linear"
@@ -75,7 +77,7 @@ func TestReadDelegation(t *testing.T) {
 	}
 }
 
-func TestAcknowledged(t *testing.T) {
+func TestPosted(t *testing.T) {
 	page := func(bodies ...string) string {
 		edges := ""
 		for i, b := range bodies {
@@ -91,12 +93,44 @@ func TestAcknowledged(t *testing.T) {
 		want  bool
 	}{
 		{page("Someone asked a question", linear.AckBody), true},
+		{page("Opened https://github.com/o/r/pull/3 for review"), true},
 		{page("Someone asked a question"), false},
 		{page(), false},
 	} {
-		got, err := replying(t, tc.reply).Acknowledged(context.Background(), "s")
-		if err != nil || got != tc.want {
-			t.Errorf("Acknowledged(%s) = %t, %v; want %t", tc.reply, got, err, tc.want)
+		marker := linear.AckBody
+		if strings.Contains(tc.reply, "pull/3") {
+			marker = "https://github.com/o/r/pull/3"
 		}
+		got, err := replying(t, tc.reply).Posted(context.Background(), "s", marker)
+		if err != nil || got != tc.want {
+			t.Errorf("Posted(%s) = %t, %v; want %t", tc.reply, got, err, tc.want)
+		}
+	}
+}
+
+func TestMoveIssue(t *testing.T) {
+	states := `{"nodes":[{"id":"done","type":"completed","position":4},{"id":"review","type":"started","position":3},
+		{"id":"progress","type":"started","position":2},{"id":"todo","type":"unstarted","position":1}]}`
+	for _, tc := range []struct{ current, want string }{
+		{"unstarted", "progress"}, // the team's first started state, by position
+		{"started", ""},           // already there: no update
+	} {
+		var updated string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			if strings.Contains(string(body), "issueUpdate") {
+				var req struct{ Variables struct{ State string } }
+				json.Unmarshal(body, &req)
+				updated = req.Variables.State
+				io.WriteString(w, `{"data":{"issueUpdate":{"success":true}}}`)
+				return
+			}
+			io.WriteString(w, `{"data":{"issue":{"state":{"type":"`+tc.current+`"},"team":{"states":`+states+`}}}}`)
+		}))
+		c := linear.Client{Token: "tok", Endpoint: srv.URL, HTTP: srv.Client()}
+		if err := c.MoveIssue(context.Background(), "i", "started"); err != nil || updated != tc.want {
+			t.Errorf("from %s: updated to %q (%v), want %q", tc.current, updated, err, tc.want)
+		}
+		srv.Close()
 	}
 }

@@ -16,9 +16,18 @@ type Store struct{ DB *sql.DB }
 
 // LinearConnection finds the tracker connection for a Linear workspace.
 func (s Store) LinearConnection(ctx context.Context, organizationID string) (string, bool, error) {
+	return s.connection(ctx, "linear", "tracker", organizationID)
+}
+
+// GitHubConnection finds the code-host connection for a GitHub App installation.
+func (s Store) GitHubConnection(ctx context.Context, installationID string) (string, bool, error) {
+	return s.connection(ctx, "github", "code_host", installationID)
+}
+
+func (s Store) connection(ctx context.Context, provider, role, account string) (string, bool, error) {
 	var id string
 	err := s.DB.QueryRowContext(ctx, `SELECT id FROM integration_connections
-		WHERE provider = 'linear' AND role = 'tracker' AND external_account_id = $1`, organizationID).Scan(&id)
+		WHERE provider = $1 AND role = $2 AND external_account_id = $3`, provider, role, account).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}
@@ -71,7 +80,7 @@ func (s Store) ReceiveSessionCreated(ctx context.Context, connectionID, delivery
 		return "", fmt.Errorf("link conversation: %w", err)
 	}
 	params := SessionParams{connectionID, e.SessionID, e.IssueID}
-	if jobID, err = schedule(ctx, tx, &workflowID, "acknowledge_session", sessionKey("acknowledge_session", params), params, 100); err != nil {
+	if jobID, err = schedule(ctx, tx, &workflowID, "acknowledge_session", sessionKey("acknowledge_session", params), params, 100, 0); err != nil {
 		return "", err
 	}
 	return jobID, tx.Commit()
@@ -102,7 +111,7 @@ func (s Store) ReceiveSessionPrompted(ctx context.Context, connectionID, deliver
 	}
 	p := SessionParams{ConnectionID: connectionID, SessionID: e.SessionID}
 	// One reply per message, so the key names the delivery rather than the session.
-	if jobID, err = schedule(ctx, tx, workflowID, "answer_prompt", "answer_prompt:"+connectionID+":"+deliveryID, p, 100); err != nil {
+	if jobID, err = schedule(ctx, tx, workflowID, "answer_prompt", "answer_prompt:"+connectionID+":"+deliveryID, p, 100, 0); err != nil {
 		return "", err
 	}
 	return jobID, tx.Commit()
@@ -137,12 +146,13 @@ func sessionKey(kind string, p SessionParams) string {
 	return kind + ":" + p.ConnectionID + ":" + p.SessionID
 }
 
-// schedule adds a job unless one with the same key exists, in which case it returns "".
-func schedule(ctx context.Context, tx *sql.Tx, workflowID *string, kind, key string, p SessionParams, priority int) (id string, err error) {
+// schedule adds a job, due after delay, unless one with the same key exists,
+// in which case it returns "".
+func schedule(ctx context.Context, tx *sql.Tx, workflowID *string, kind, key string, p SessionParams, priority int, delay time.Duration) (id string, err error) {
 	params, _ := json.Marshal(p)
-	err = tx.QueryRowContext(ctx, `INSERT INTO jobs (workflow_id, job_key, kind, params, priority)
-		VALUES ($1, $2, $3, $4, $5) ON CONFLICT (job_key) DO NOTHING RETURNING id`,
-		workflowID, key, kind, params, priority).Scan(&id)
+	err = tx.QueryRowContext(ctx, `INSERT INTO jobs (workflow_id, job_key, kind, params, priority, ready_at)
+		VALUES ($1, $2, $3, $4, $5, now() + $6 * interval '1 millisecond') ON CONFLICT (job_key) DO NOTHING RETURNING id`,
+		workflowID, key, kind, params, priority, delay.Milliseconds()).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -199,7 +209,7 @@ var ErrLeaseLost = errors.New("job lease lost")
 // the session's assessment in the same transaction.
 func (s Store) CompleteAcknowledgement(ctx context.Context, job Job, p SessionParams) error {
 	return s.complete(ctx, job, "acknowledged", func(tx *sql.Tx) error {
-		_, err := schedule(ctx, tx, &job.WorkflowID, "assess_session", sessionKey("assess_session", p), p, 50)
+		_, err := schedule(ctx, tx, &job.WorkflowID, "assess_session", sessionKey("assess_session", p), p, 50, 0)
 		return err
 	})
 }
@@ -209,11 +219,18 @@ func (s Store) CompleteAnswer(ctx context.Context, job Job) error {
 	return s.complete(ctx, job, "answered", func(*sql.Tx) error { return nil })
 }
 
-// CompleteAssessment completes an assess_session job and records intake's decision.
-func (s Store) CompleteAssessment(ctx context.Context, job Job, eligibility string) error {
+// CompleteAssessment completes an assess_session job and records intake's
+// decision. A delegated ticket becomes active and gets its coding attempt,
+// one per workflow however many sessions it has.
+func (s Store) CompleteAssessment(ctx context.Context, job Job, p SessionParams, eligibility string) error {
 	return s.complete(ctx, job, eligibility, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE workflows SET eligibility = $2, updated_at = now() WHERE id = $1`,
-			job.WorkflowID, eligibility)
+		_, err := tx.ExecContext(ctx, `UPDATE workflows SET eligibility = $2,
+			lifecycle = CASE WHEN $2 = 'delegated' AND lifecycle = 'intake' THEN 'active' ELSE lifecycle END,
+			updated_at = now() WHERE id = $1`, job.WorkflowID, eligibility)
+		if err != nil || eligibility != "delegated" {
+			return err
+		}
+		_, err = schedule(ctx, tx, &job.WorkflowID, "run_attempt", "run_attempt:"+job.WorkflowID, p, 10, 0)
 		return err
 	})
 }

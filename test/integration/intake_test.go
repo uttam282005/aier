@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -20,12 +21,20 @@ import (
 // activity but reports failure, as when Linear's response is lost.
 type fakeLinear struct {
 	mu              sync.Mutex
-	posts           int
+	posts           int // acknowledgements
 	acked           map[string]bool
-	replies         map[string]string
+	replies         map[string]string // latest response per session
+	activities      map[string][]string
 	delegations     map[string]linear.Delegation
+	states          map[string]string // issue -> state type
+	events          []string          // responses and state moves, in order
 	ackErr          error
 	loseAckResponse bool
+}
+
+func newFakeLinear(delegations map[string]linear.Delegation) *fakeLinear {
+	return &fakeLinear{acked: map[string]bool{}, replies: map[string]string{}, activities: map[string][]string{},
+		delegations: delegations, states: map[string]string{}}
 }
 
 func (f *fakeLinear) Acknowledge(_ context.Context, sessionID string) error {
@@ -39,16 +48,46 @@ func (f *fakeLinear) Acknowledge(_ context.Context, sessionID string) error {
 	return f.ackErr
 }
 
-func (f *fakeLinear) Acknowledged(_ context.Context, sessionID string) (bool, error) {
+func (f *fakeLinear) Posted(_ context.Context, sessionID, marker string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.acked[sessionID], nil
+	if marker == linear.AckBody {
+		return f.acked[sessionID], nil
+	}
+	for _, body := range f.activities[sessionID] {
+		if strings.Contains(body, marker) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (f *fakeLinear) Think(_ context.Context, sessionID, body string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.activities[sessionID] = append(f.activities[sessionID], body)
+	return nil
 }
 
 func (f *fakeLinear) Respond(_ context.Context, sessionID, body string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.replies[sessionID] = body
+	f.activities[sessionID] = append(f.activities[sessionID], body)
+	f.events = append(f.events, "respond "+body)
+	return nil
+}
+
+func (f *fakeLinear) ReadIssue(_ context.Context, issueID string) (linear.Issue, error) {
+	return linear.Issue{Identifier: strings.ToUpper(issueID), Title: "Fix " + issueID, Description: "Details",
+		URL: "https://linear.app/t/issue/" + issueID}, nil
+}
+
+func (f *fakeLinear) MoveIssue(_ context.Context, issueID, stateType string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.states[issueID] = stateType
+	f.events = append(f.events, "move "+issueID+" "+stateType)
 	return nil
 }
 
@@ -93,11 +132,13 @@ func TestLinearIntake(t *testing.T) {
 	}
 
 	delegated := linear.Delegation{AppID: "app", DelegateID: "app", ProjectID: "p1"}
-	fake := &fakeLinear{acked: map[string]bool{}, replies: map[string]string{}, delegations: map[string]linear.Delegation{
+	fake := newFakeLinear(map[string]linear.Delegation{
 		"issue-1":       delegated,
 		"issue-mention": {AppID: "app", ProjectID: "p1"},
-	}}
-	intake := &app.Intake{Store: st, Linear: fake, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	})
+	// Intake tests stop at the coding attempt: the agent fails, so attempts wait for a retry.
+	intake := &app.Intake{Store: st, Linear: fake, GitHub: newFakeGitHub(), Agent: fakeAgent{err: errors.New("no agent in intake tests")},
+		Repository: "o/r", Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	count := func(query string, args ...any) (n int) {
 		t.Helper()
 		if err := db.QueryRow(query, args...).Scan(&n); err != nil {
@@ -307,10 +348,10 @@ func TestLinearIntake(t *testing.T) {
 		}
 		stale := job
 		stale.Token = "00000000-0000-4000-8000-000000000000"
-		if err := st.CompleteAssessment(ctx, stale, "delegated"); !errors.Is(err, store.ErrLeaseLost) {
+		if err := st.CompleteAssessment(ctx, stale, store.SessionParams{}, "delegated"); !errors.Is(err, store.ErrLeaseLost) {
 			t.Fatalf("stale token completed the job: %v", err)
 		}
-		if err := st.CompleteAssessment(ctx, job, "delegated"); err != nil {
+		if err := st.CompleteAssessment(ctx, job, store.SessionParams{}, "delegated"); err != nil {
 			t.Fatal(err)
 		}
 	})

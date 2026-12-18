@@ -63,7 +63,6 @@ func TestParseSessionEvent(t *testing.T) {
 	want := linear.SessionEvent{
 		Action:         linear.Created,
 		OrganizationID: "00000000-0000-4000-8000-000000000001",
-		AppUserID:      "00000000-0000-4000-8000-000000000005",
 		SessionID:      "00000000-0000-4000-8000-000000000002",
 		IssueID:        "00000000-0000-4000-8000-000000000003",
 	}
@@ -74,6 +73,10 @@ func TestParseSessionEvent(t *testing.T) {
 	got, ok, err = linear.ParseSessionEvent([]byte(prompted))
 	if err != nil || !ok || got != (linear.SessionEvent{Action: linear.Prompted, OrganizationID: "o", SessionID: "s", Body: "pause"}) {
 		t.Fatalf("prompted = %+v, %t, %v", got, ok, err)
+	}
+	noAppUser := `{"type":"AgentSessionEvent","action":"created","organizationId":"o","agentSession":{"id":"s","issue":{"id":"i"}}}`
+	if _, ok, err := linear.ParseSessionEvent([]byte(noAppUser)); !ok || err != nil {
+		t.Fatalf("created session without appUserId = %t, %v; want accepted", ok, err)
 	}
 	ts := strconv.Itoa(fixtureTime)
 	for _, tc := range []struct {

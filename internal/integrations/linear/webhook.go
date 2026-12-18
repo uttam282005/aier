@@ -52,9 +52,9 @@ const (
 // session never authorizes work by itself: Linear does not say whether it came
 // from a delegation or a mention, so intake reads the issue's delegate.
 type SessionEvent struct {
-	Action, OrganizationID, AppUserID, SessionID string
-	IssueID                                      string // created only
-	Body                                         string // prompted only
+	Action, OrganizationID, SessionID string
+	IssueID                           string // created only
+	Body                              string // prompted only
 }
 
 // ParseSessionEvent returns ok=false for other events and for created
@@ -65,7 +65,6 @@ func ParseSessionEvent(raw []byte) (e SessionEvent, ok bool, err error) {
 		Type           string `json:"type"`
 		Action         string `json:"action"`
 		OrganizationID string `json:"organizationId"`
-		AppUserID      string `json:"appUserId"`
 		AgentSession   struct {
 			ID    string `json:"id"`
 			Issue *struct {
@@ -82,11 +81,11 @@ func ParseSessionEvent(raw []byte) (e SessionEvent, ok bool, err error) {
 	if event.Type != "AgentSessionEvent" {
 		return e, false, nil
 	}
-	e = SessionEvent{Action: event.Action, OrganizationID: event.OrganizationID, AppUserID: event.AppUserID, SessionID: event.AgentSession.ID}
+	e = SessionEvent{Action: event.Action, OrganizationID: event.OrganizationID, SessionID: event.AgentSession.ID}
 	switch {
 	case event.Action == Created && event.AgentSession.Issue != nil:
 		e.IssueID = event.AgentSession.Issue.ID
-		if e.AppUserID == "" || e.IssueID == "" {
+		if e.IssueID == "" {
 			return SessionEvent{}, false, errors.New("incomplete Linear agent session")
 		}
 	case event.Action == Prompted:

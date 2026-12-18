@@ -117,7 +117,7 @@ func TestLinearIntake(t *testing.T) {
 	// receive delivers one created event, then runs jobs as a worker would.
 	receive := func(conn, delivery, session, issue string) {
 		t.Helper()
-		e := linear.SessionEvent{Action: linear.Created, OrganizationID: "org", AppUserID: "app", SessionID: session, IssueID: issue}
+		e := linear.SessionEvent{Action: linear.Created, OrganizationID: "org", SessionID: session, IssueID: issue}
 		if err := intake.ReceiveLinearSession(ctx, conn, delivery, e); err != nil {
 			t.Fatal(err)
 		}
@@ -127,7 +127,7 @@ func TestLinearIntake(t *testing.T) {
 	}
 
 	t.Run("concurrent replay of one delivery", func(t *testing.T) {
-		e := linear.SessionEvent{Action: linear.Created, OrganizationID: "org-1", AppUserID: "app", SessionID: "session-1", IssueID: "issue-1"}
+		e := linear.SessionEvent{Action: linear.Created, OrganizationID: "org-1", SessionID: "session-1", IssueID: "issue-1"}
 		var wg sync.WaitGroup
 		errs := make(chan error, 10)
 		for range 10 {
@@ -239,6 +239,27 @@ func TestLinearIntake(t *testing.T) {
 		}
 	})
 
+	t.Run("an acknowledgement past Linear's stale window is skipped, assessment still runs", func(t *testing.T) {
+		fake.delegations["issue-5"] = delegated
+		e := linear.SessionEvent{Action: linear.Created, SessionID: "session-5", IssueID: "issue-5"}
+		jobID, err := st.ReceiveSessionCreated(ctx, conn1, "delivery-5", e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec("UPDATE jobs SET created_at = now() - interval '31 minutes' WHERE id = $1", jobID); err != nil {
+			t.Fatal(err)
+		}
+		before := fake.postCount()
+		for intake.RunDue(ctx) {
+		}
+		if fake.postCount() != before || count("SELECT count(*) FROM jobs WHERE id = $1 AND status = 'done'", jobID) != 1 {
+			t.Fatalf("posts %d (want %d); a stale acknowledgement should complete without posting", fake.postCount(), before)
+		}
+		if got := eligibility(conn1, "issue-5"); got != "delegated" {
+			t.Fatalf("eligibility %q; assessment should still run", got)
+		}
+	})
+
 	t.Run("follow-up messages attach to their workflow", func(t *testing.T) {
 		for delivery, session := range map[string]string{"delivery-p1": "session-1", "delivery-p2": "session-unknown"} {
 			e := linear.SessionEvent{Action: linear.Prompted, SessionID: session, Body: "pause"}
@@ -257,7 +278,8 @@ func TestLinearIntake(t *testing.T) {
 
 	t.Run("only the lease holder records an outcome", func(t *testing.T) {
 		var jobID string
-		if err := db.QueryRow(`INSERT INTO jobs (job_key, kind, params, ready_at) VALUES ('lease-test', 'noop', '{}', now() + interval '1 hour')
+		if err := db.QueryRow(`INSERT INTO jobs (workflow_id, job_key, kind, params, ready_at)
+			SELECT id, 'lease-test', 'assess_session', '{}', now() + interval '1 hour' FROM workflows LIMIT 1
 			RETURNING id`).Scan(&jobID); err != nil {
 			t.Fatal(err)
 		}
@@ -273,10 +295,10 @@ func TestLinearIntake(t *testing.T) {
 		}
 		stale := job
 		stale.Token = "00000000-0000-4000-8000-000000000000"
-		if err := st.CompleteJob(ctx, stale, "ok"); !errors.Is(err, store.ErrLeaseLost) {
+		if err := st.CompleteAssessment(ctx, stale, "delegated"); !errors.Is(err, store.ErrLeaseLost) {
 			t.Fatalf("stale token completed the job: %v", err)
 		}
-		if err := st.CompleteJob(ctx, job, "ok"); err != nil {
+		if err := st.CompleteAssessment(ctx, job, "delegated"); err != nil {
 			t.Fatal(err)
 		}
 	})

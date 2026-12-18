@@ -136,7 +136,8 @@ func schedule(ctx context.Context, tx *sql.Tx, workflowID, kind string, p Sessio
 // Job is a leased job. Only the holder of Token can record its outcome.
 type Job struct {
 	ID, Kind, Token, WorkflowID string
-	Attempts                    int // including this one
+	Attempts                    int           // including this one
+	Age                         time.Duration // since the job was scheduled, by the database clock
 	Params                      json.RawMessage
 }
 
@@ -146,7 +147,8 @@ const claim = `UPDATE jobs SET lease_token = gen_random_uuid(),
 		WHERE status = 'pending' AND ready_at <= now() AND (lease_expires_at IS NULL OR lease_expires_at < now())
 		  AND ($1::uuid IS NULL OR id = $1)
 		ORDER BY priority DESC, ready_at LIMIT 1 FOR UPDATE SKIP LOCKED)
-	RETURNING id, kind, lease_token, COALESCE(workflow_id::text, ''), attempts, params`
+	RETURNING id, kind, lease_token, COALESCE(workflow_id::text, ''), attempts, params,
+		(extract(epoch FROM now() - created_at) * 1000)::bigint`
 
 // ClaimJob leases one due job by ID. ok is false when it is done, not yet due,
 // or leased by someone else.
@@ -161,8 +163,10 @@ func (s Store) ClaimDue(ctx context.Context, lease time.Duration) (Job, bool, er
 }
 
 func (s Store) claim(ctx context.Context, id *string, lease time.Duration) (job Job, ok bool, err error) {
+	var ageMs int64
 	err = s.DB.QueryRowContext(ctx, claim, id, lease.Milliseconds()).
-		Scan(&job.ID, &job.Kind, &job.Token, &job.WorkflowID, &job.Attempts, &job.Params)
+		Scan(&job.ID, &job.Kind, &job.Token, &job.WorkflowID, &job.Attempts, &job.Params, &ageMs)
+	job.Age = time.Duration(ageMs) * time.Millisecond
 	if errors.Is(err, sql.ErrNoRows) {
 		return Job{}, false, nil
 	}
@@ -171,11 +175,6 @@ func (s Store) claim(ctx context.Context, id *string, lease time.Duration) (job 
 
 // ErrLeaseLost means another claimant now holds the job.
 var ErrLeaseLost = errors.New("job lease lost")
-
-// CompleteJob records the job's effect if the caller still holds the lease.
-func (s Store) CompleteJob(ctx context.Context, job Job, result string) error {
-	return s.complete(ctx, job, result, nil)
-}
 
 // CompleteAcknowledgement completes an acknowledge_session job and schedules
 // the session's assessment in the same transaction.
@@ -205,10 +204,8 @@ func (s Store) complete(ctx context.Context, job Job, result string, effect func
 		lease_token = NULL, lease_expires_at = NULL WHERE id = $1 AND lease_token = $2`, job, result); err != nil {
 		return err
 	}
-	if effect != nil {
-		if err := effect(tx); err != nil {
-			return err
-		}
+	if err := effect(tx); err != nil {
+		return err
 	}
 	return tx.Commit()
 }

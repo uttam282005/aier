@@ -19,6 +19,7 @@ const (
 	jobTimeout  = 30 * time.Second
 	jobLease    = time.Minute // longer than jobTimeout, so a live holder never loses its lease
 	idlePoll    = time.Second
+	staleAfter  = 30 * time.Minute // Linear marks a session stale after 30 minutes without activity
 )
 
 // Linear is the tracker API intake uses.
@@ -140,6 +141,11 @@ func (a *Intake) run(ctx context.Context, job store.Job) error {
 }
 
 func (a *Intake) acknowledge(ctx context.Context, job store.Job, p store.SessionParams) error {
+	if job.Age > staleAfter {
+		// Too late to tell Linear the agent is present; assess the issue anyway.
+		a.Log.Warn("skipped stale acknowledgement", "job", job.ID, "age", job.Age)
+		return a.Store.CompleteAcknowledgement(ctx, job, p)
+	}
 	ackCtx, cancel := context.WithTimeout(ctx, ackDeadline)
 	defer cancel()
 	// A retry may follow a lost response, so check before posting again.

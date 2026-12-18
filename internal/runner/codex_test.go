@@ -1,0 +1,46 @@
+package runner
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestLastUsage(t *testing.T) {
+	events := `{"type":"thread.started"}
+{"type":"item.completed","item":{"type":"agent_message"}}
+{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":2}}
+`
+	if got := string(lastUsage([]byte(events))); got != `{"input_tokens":10,"output_tokens":2}` {
+		t.Fatalf("usage %s", got)
+	}
+}
+
+func TestDiffIncludesNewFiles(t *testing.T) {
+	dir := t.TempDir()
+	run := func(args ...string) {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	run("init", "-q")
+	os.WriteFile(filepath.Join(dir, "a.go"), []byte("package a\n"), 0o644)
+	run("add", "-A")
+	run("commit", "-q", "-m", "base")
+
+	if patch, err := diff(context.Background(), dir); err != nil || patch != "" {
+		t.Fatalf("untouched checkout: %q %v", patch, err)
+	}
+	os.WriteFile(filepath.Join(dir, "a.go"), []byte("package a\n\nvar V = 1\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "a_test.go"), []byte("package a\n"), 0o644)
+	patch, err := diff(context.Background(), dir)
+	if err != nil || !strings.Contains(patch, "var V = 1") || !strings.Contains(patch, "new file mode") {
+		t.Fatalf("patch missing the edit or the new file: %v\n%s", err, patch)
+	}
+}

@@ -347,7 +347,7 @@ Record the intended effect before dispatch. Use a stable action key based on ope
 
 | Write | Recovery probe |
 | --- | --- |
-| Acknowledge an Agent Session | Linear documents no query for a session's activities, so a retry after a lost response may post a second acknowledgement. The job's unique key limits it to one logical acknowledgement per session. |
+| Acknowledge an Agent Session | On a retry, list the session's activities and look for the acknowledgement's marker text. Post only if it is missing. |
 | Publish a branch | Read the remote ref and compare it with the intended commit and previous expected revision. A different head requires a refresh. |
 | Create a PR | Find a PR for the reserved branch and target base and persist its number. Reuse that PR if the first request succeeded. |
 | Post a comment or status summary | Use the persisted provider ID or a stable marker attached to the message. Reuse or update the existing message. |

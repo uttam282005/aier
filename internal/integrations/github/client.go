@@ -33,9 +33,10 @@ type App struct {
 	API            string // https://api.github.com
 	HTTP           *http.Client
 
-	mu      sync.Mutex
-	token   string
-	expires time.Time
+	mu                sync.Mutex
+	token             string
+	expires           time.Time
+	botName, botEmail string
 }
 
 // ParseKey reads the PEM private key GitHub issues for an App.
@@ -169,13 +170,38 @@ func (a *App) GetPullRequest(ctx context.Context, repo string, number int) (Pull
 	return out.normalize(), err
 }
 
+// DefaultBranch returns the branch PRs merge into.
+func (a *App) DefaultBranch(ctx context.Context, repo string) (string, error) {
+	var out struct {
+		DefaultBranch string `json:"default_branch"`
+	}
+	err := a.rest(ctx, http.MethodGet, "/repos/"+repo, nil, &out)
+	return out.DefaultBranch, err
+}
+
+// ErrNothingToWaitFor means GitHub refused auto-merge because the PR can
+// already merge: no required check or review is pending.
+var ErrNothingToWaitFor = errors.New("pull request can merge now")
+
+// Merge squash-merges the PR if its head is still headSHA. It is the fallback
+// when auto-merge has nothing to wait for; GitHub still enforces its rules.
+func (a *App) Merge(ctx context.Context, repo string, number int, headSHA string) error {
+	var out struct{}
+	return a.rest(ctx, http.MethodPut, fmt.Sprintf("/repos/%s/pulls/%d/merge", repo, number),
+		map[string]string{"sha": headSHA, "merge_method": "squash"}, &out)
+}
+
 // EnableAutoMerge asks GitHub to squash-merge the PR once its rules pass, but
 // only while its head is still headSHA, so a later push is never merged on
 // earlier evidence.
 func (a *App) EnableAutoMerge(ctx context.Context, nodeID, headSHA string) error {
-	return a.graphql(ctx, `mutation($id: ID!, $sha: GitObjectID!) {
+	err := a.graphql(ctx, `mutation($id: ID!, $sha: GitObjectID!) {
 		enablePullRequestAutoMerge(input: {pullRequestId: $id, expectedHeadOid: $sha, mergeMethod: SQUASH}) { clientMutationId } }`,
 		map[string]any{"id": nodeID, "sha": headSHA})
+	if err != nil && strings.Contains(err.Error(), "clean status") {
+		return ErrNothingToWaitFor
+	}
+	return err
 }
 
 // DisableAutoMerge turns auto-merge off, as a pause requires.

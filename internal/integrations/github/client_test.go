@@ -16,6 +16,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -94,8 +95,8 @@ func TestApp(t *testing.T) {
 	if n := tokens.Load(); n != 1 {
 		t.Fatalf("%d installation tokens minted; the first should be reused", n)
 	}
-	if err := app.EnableAutoMerge(ctx, "PR_3", "abc"); err == nil || !strings.Contains(err.Error(), "clean status") {
-		t.Fatalf("GraphQL error not surfaced: %v", err)
+	if err := app.EnableAutoMerge(ctx, "PR_3", "abc"); !errors.Is(err, github.ErrNothingToWaitFor) {
+		t.Fatalf("auto-merge on a PR that can merge now: %v", err)
 	}
 
 	stranger, _ := rsa.GenerateKey(rand.Reader, 2048)
@@ -141,6 +142,22 @@ func TestVerify(t *testing.T) {
 		err := github.Verify(tc.secret, tc.body, tc.header)
 		if tc.ok != (err == nil) || (err != nil && !errors.Is(err, github.ErrBadSignature)) {
 			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestParseMergedPullRequest(t *testing.T) {
+	event := func(action string, merged bool) []byte {
+		return []byte(`{"action":"` + action + `","pull_request":{"number":3,"merged":` + strconv.FormatBool(merged) +
+			`,"merge_commit_sha":"m1"},"repository":{"full_name":"o/r"},"installation":{"id":194558081}}`)
+	}
+	m, ok, err := github.ParseMergedPullRequest(event("closed", true))
+	if err != nil || !ok || m != (github.MergedPullRequest{InstallationID: "194558081", Repository: "o/r", Number: 3, MergeSHA: "m1"}) {
+		t.Fatalf("merged: %+v %t %v", m, ok, err)
+	}
+	for _, raw := range [][]byte{event("closed", false), event("opened", false), event("synchronize", false)} {
+		if _, ok, err := github.ParseMergedPullRequest(raw); ok || err != nil {
+			t.Errorf("%s: ok=%t err=%v, want ignored", raw, ok, err)
 		}
 	}
 }

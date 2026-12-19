@@ -2,7 +2,7 @@
 
 AI engineer is a Go service under development for taking delegated Linear tickets through verified GitHub merges. Phase 1 is complete: it receives Linear Agent Session webhooks, records each delivery with its workflow and jobs in PostgreSQL, acknowledges the session within Linear's ten-second window, and checks that the issue is delegated to the app in an allowed project. Mentions and other projects get a reply. Follow-up messages are recorded against their workflow and get a fixed reply until the coding agent can answer them.
 
-Phase 2's main path works end to end: a delegated issue moves to started, Codex makes the change in a container, the service opens a PR as the GitHub App with auto-merge pinned to the verified commit, and after GitHub confirms the merge it posts the evidence and moves the issue to Done. Pause and cancel, intended-behavior posts, and multi-repository redirects are still to come. See the [implementation plan](IMPLEMENTATION_PLAN.md) and [system design](SYSTEM_DESIGN.md).
+Phase 2's main path works end to end: a delegated issue moves to started, Codex makes the change in a container, the service opens a PR as the GitHub App with auto-merge pinned to the verified commit, and after GitHub confirms the merge it posts the evidence and moves the issue to Done. A ticket can be paused, resumed, or cancelled. Intended-behavior posts, multi-repository redirects, and an installation-wide pause are still to come. See the [implementation plan](IMPLEMENTATION_PLAN.md) and [system design](SYSTEM_DESIGN.md).
 
 ## Build and run the fixture tests
 
@@ -52,6 +52,16 @@ FROM integration_connections WHERE provider = 'linear';
 ```
 
 The agent works only on issues delegated to it in an allowed project. An empty list allows none.
+
+### Pause, resume, or cancel a ticket
+
+```sh
+aier pause ENG-12     # stops its work, turns off auto-merge on its PR, and says so in Linear
+aier resume ENG-12    # continues from the existing change; re-checks the PR head before turning auto-merge back on
+aier cancel ENG-12    # stops it for good; the PR stays open
+```
+
+Clicking Stop in the issue's agent session in Linear pauses it too. These commands need the same environment as `serve`. A PR that merged before the pause is reported, not undone. A coding attempt that is already running finishes, and its result is discarded.
 
 ## Verify migrations on a disposable PostgreSQL database
 

@@ -46,6 +46,7 @@ type SessionParams struct {
 	ConnectionID string `json:"connection_id"`
 	SessionID    string `json:"session_id"`
 	IssueID      string `json:"issue_id"`
+	Stop         bool   `json:"stop,omitempty"` // the follow-up was Linear's stop request
 }
 
 // ReceiveSessionCreated records a delivery, the issue's workflow, the
@@ -79,7 +80,7 @@ func (s Store) ReceiveSessionCreated(ctx context.Context, connectionID, delivery
 		VALUES ($1, $2) ON CONFLICT DO NOTHING`, workflowID, sessionRef); err != nil {
 		return "", fmt.Errorf("link conversation: %w", err)
 	}
-	params := SessionParams{connectionID, e.SessionID, e.IssueID}
+	params := SessionParams{ConnectionID: connectionID, SessionID: e.SessionID, IssueID: e.IssueID}
 	if jobID, err = schedule(ctx, tx, &workflowID, "acknowledge_session", sessionKey("acknowledge_session", params), params, 100, 0); err != nil {
 		return "", err
 	}
@@ -109,7 +110,16 @@ func (s Store) ReceiveSessionPrompted(ctx context.Context, connectionID, deliver
 	if first, err := recordDelivery(ctx, tx, connectionID, deliveryID, "linear.agent_session.prompted", workflowID, body); err != nil || !first {
 		return "", err
 	}
-	p := SessionParams{ConnectionID: connectionID, SessionID: e.SessionID}
+	p := SessionParams{ConnectionID: connectionID, SessionID: e.SessionID, Stop: e.Signal == linear.Stop}
+	if p.Stop && workflowID != nil {
+		if jobID, err = control(ctx, tx, *workflowID, "pause"); err == nil {
+			return jobID, tx.Commit()
+		}
+		if !errors.Is(err, ErrNotControllable) {
+			return "", err
+		}
+		// Nothing is running; the answer says so.
+	}
 	// One reply per message, so the key names the delivery rather than the session.
 	if jobID, err = schedule(ctx, tx, workflowID, "answer_prompt", "answer_prompt:"+connectionID+":"+deliveryID, p, 100, 0); err != nil {
 		return "", err
@@ -147,11 +157,13 @@ func sessionKey(kind string, p SessionParams) string {
 }
 
 // schedule adds a job, due after delay, unless one with the same key exists,
-// in which case it returns "".
+// in which case it returns "". A workflow job's key carries the workflow's
+// control version, so work after a pause and resume gets fresh keys.
 func schedule(ctx context.Context, tx *sql.Tx, workflowID *string, kind, key string, p SessionParams, priority int, delay time.Duration) (id string, err error) {
 	params, _ := json.Marshal(p)
 	err = tx.QueryRowContext(ctx, `INSERT INTO jobs (workflow_id, job_key, kind, params, priority, ready_at)
-		VALUES ($1, $2, $3, $4, $5, now() + $6 * interval '1 millisecond') ON CONFLICT (job_key) DO NOTHING RETURNING id`,
+		VALUES ($1, $2 || COALESCE(':v' || (SELECT control_version FROM workflows WHERE id = $1), ''), $3, $4, $5,
+			now() + $6 * interval '1 millisecond') ON CONFLICT (job_key) DO NOTHING RETURNING id`,
 		workflowID, key, kind, params, priority, delay.Milliseconds()).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
@@ -221,13 +233,15 @@ func (s Store) CompleteAnswer(ctx context.Context, job Job) error {
 
 // CompleteAssessment completes an assess_session job and records intake's
 // decision. A delegated ticket becomes active and gets its coding attempt,
-// one per workflow however many sessions it has.
+// one per workflow however many sessions it has. A paused, cancelled, or
+// finished workflow gets none.
 func (s Store) CompleteAssessment(ctx context.Context, job Job, p SessionParams, eligibility string) error {
 	return s.complete(ctx, job, eligibility, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE workflows SET eligibility = $2,
+		var lifecycle string
+		err := tx.QueryRowContext(ctx, `UPDATE workflows SET eligibility = $2,
 			lifecycle = CASE WHEN $2 = 'delegated' AND lifecycle = 'intake' THEN 'active' ELSE lifecycle END,
-			updated_at = now() WHERE id = $1`, job.WorkflowID, eligibility)
-		if err != nil || eligibility != "delegated" {
+			updated_at = now() WHERE id = $1 RETURNING lifecycle`, job.WorkflowID, eligibility).Scan(&lifecycle)
+		if err != nil || eligibility != "delegated" || lifecycle != "active" {
 			return err
 		}
 		_, err = schedule(ctx, tx, &job.WorkflowID, "run_attempt", "run_attempt:"+job.WorkflowID, p, 10, 0)

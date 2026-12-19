@@ -46,6 +46,7 @@ func Verify(secret, raw []byte, signature string, now time.Time) error {
 const (
 	Created  = "created"  // a new session on an issue, from a delegation or a mention
 	Prompted = "prompted" // a follow-up message in an existing session
+	Stop     = "stop"     // the signal on a prompt when someone clicks Stop in the session
 )
 
 // SessionEvent is an Agent Session event the service acts on. A created
@@ -54,7 +55,7 @@ const (
 type SessionEvent struct {
 	Action, OrganizationID, SessionID string
 	IssueID                           string // created only
-	Body                              string // prompted only
+	Body, Signal                      string // prompted only
 }
 
 // ParseSessionEvent returns ok=false for other events and for created
@@ -71,6 +72,9 @@ func ParseSessionEvent(raw []byte) (e SessionEvent, ok bool, err error) {
 			} `json:"issue"`
 		} `json:"agentSession"`
 		AgentActivity struct {
+			// unverified: Linear documents the stop signal but not its webhook path;
+			// this follows the AgentActivity.signal field of the GraphQL API.
+			Signal  string `json:"signal"`
 			Content struct {
 				Body string `json:"body"`
 			} `json:"content"`
@@ -90,7 +94,7 @@ func ParseSessionEvent(raw []byte) (e SessionEvent, ok bool, err error) {
 			return SessionEvent{}, false, errors.New("incomplete Linear agent session")
 		}
 	case event.Action == Prompted:
-		e.Body = event.AgentActivity.Content.Body
+		e.Body, e.Signal = event.AgentActivity.Content.Body, event.AgentActivity.Signal
 	default:
 		return SessionEvent{}, false, nil
 	}

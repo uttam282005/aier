@@ -38,6 +38,7 @@ const (
 	projectReply      = "This issue's project isn't connected to me, so I can't work on it."
 	// shortcut: a fixed answer so Linear stops showing "Starting agent…"; Phase 2's agent replaces it.
 	followUpReply = "Got your message. I can't act on follow-ups yet, so delegate the issue to me again to start a new session."
+	stopReply     = "Nothing is running on this issue, so there is nothing to stop."
 )
 
 type Intake struct {
@@ -163,6 +164,10 @@ func (a *Intake) run(ctx context.Context, job store.Job) error {
 		return a.watch(ctx, job, p)
 	case "complete_change":
 		return a.completeChange(ctx, job, p)
+	case "pause_change":
+		return a.halt(ctx, job, p, "Paused")
+	case "cancel_change":
+		return a.halt(ctx, job, p, "Cancelled")
 	default:
 		return fmt.Errorf("unknown job kind %q", job.Kind)
 	}
@@ -222,8 +227,14 @@ func (a *Intake) assess(ctx context.Context, job store.Job, p store.SessionParam
 func (a *Intake) answer(ctx context.Context, job store.Job, p store.SessionParams) error {
 	if job.Age > staleAfter {
 		a.Log.Warn("skipped stale answer", "job", job.ID, "age", job.Age)
-	} else if err := a.Linear.Respond(ctx, p.SessionID, followUpReply); err != nil {
-		return err
+	} else {
+		reply := followUpReply
+		if p.Stop {
+			reply = stopReply
+		}
+		if err := a.Linear.Respond(ctx, p.SessionID, reply); err != nil {
+			return err
+		}
 	}
 	return a.Store.CompleteAnswer(ctx, job)
 }

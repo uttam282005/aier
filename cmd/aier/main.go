@@ -23,7 +23,7 @@ import (
 	"github.com/uttam282005/aier/migrations"
 )
 
-const usage = `usage: aier migrate | serve | worker
+const usage = `usage: aier migrate | serve | worker | pause|resume|cancel <issue>
 
   migrate  apply database migrations (AIER_DATABASE_URL)
   serve    receive webhooks (adds AIER_LINEAR_WEBHOOK_SECRET, AIER_GITHUB_WEBHOOK_SECRET,
@@ -31,8 +31,11 @@ const usage = `usage: aier migrate | serve | worker
   worker   run due and abandoned jobs, including coding attempts (adds optional
            AIER_RUNNER_IMAGE, default aier-runner:dev, and AIER_CODEX_AUTH_FILE,
            default ~/.codex/auth.json)
+  pause    stop a ticket's work and turn off auto-merge on its PR (issue: ENG-12 or its ID)
+  resume   continue a paused ticket from its existing change, re-checking the PR head
+  cancel   stop a ticket for good
 
-serve and worker both need AIER_DATABASE_URL, AIER_LINEAR_TOKEN, AIER_GITHUB_APP_ID,
+serve, worker, pause, resume, and cancel need AIER_DATABASE_URL, AIER_LINEAR_TOKEN, AIER_GITHUB_APP_ID,
 AIER_GITHUB_INSTALLATION_ID, AIER_GITHUB_PRIVATE_KEY_FILE, and AIER_GITHUB_REPOSITORY (owner/name).`
 
 func main() {
@@ -49,7 +52,8 @@ func run(ctx context.Context, args []string) error {
 		fmt.Println(usage)
 		return nil
 	}
-	if len(args) != 1 || (args[0] != "migrate" && args[0] != "serve" && args[0] != "worker") {
+	control := len(args) == 2 && (args[0] == "pause" || args[0] == "resume" || args[0] == "cancel")
+	if !control && (len(args) != 1 || (args[0] != "migrate" && args[0] != "serve" && args[0] != "worker")) {
 		return errors.New(usage)
 	}
 	db, err := openDB()
@@ -84,6 +88,13 @@ func run(ctx context.Context, args []string) error {
 			AuthFile: envOr("AIER_CODEX_AUTH_FILE", filepath.Join(home, ".codex", "auth.json")),
 		},
 		Log: log,
+	}
+	if control {
+		if err := intake.Control(ctx, args[1], args[0]); err != nil {
+			return err
+		}
+		fmt.Println(args[0], args[1]+": done")
+		return nil
 	}
 	if args[0] == "worker" {
 		log.Info("working")

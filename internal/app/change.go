@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -36,6 +37,7 @@ type CodeHost interface {
 	CreatePullRequest(ctx context.Context, repo string, pr github.NewPullRequest) (github.PullRequest, error)
 	GetPullRequest(ctx context.Context, repo string, number int) (github.PullRequest, error)
 	EnableAutoMerge(ctx context.Context, nodeID, headSHA string) error
+	DisableAutoMerge(ctx context.Context, nodeID string) error
 	Merge(ctx context.Context, repo string, number int, headSHA string) error
 }
 
@@ -154,12 +156,15 @@ func (a *Intake) publish(ctx context.Context, job store.Job, p store.SessionPara
 			return err
 		}
 	}
-	if !pr.AutoMerge {
-		err := a.GitHub.EnableAutoMerge(ctx, pr.NodeID, head)
-		if errors.Is(err, github.ErrNothingToWaitFor) {
-			err = a.GitHub.Merge(ctx, c.Repository, pr.Number, head)
-		}
-		if err != nil {
+	// A resumed ticket's PR may have merged or closed meanwhile; watching reports it.
+	if pr.State == "open" && !pr.AutoMerge {
+		if err := a.Store.Guard(ctx, job, func() error {
+			err := a.GitHub.EnableAutoMerge(ctx, pr.NodeID, head)
+			if errors.Is(err, github.ErrNothingToWaitFor) {
+				err = a.GitHub.Merge(ctx, c.Repository, pr.Number, head)
+			}
+			return err
+		}); err != nil {
 			return err
 		}
 	}
@@ -229,4 +234,59 @@ func (a *Intake) ReceivePullRequestMerged(ctx context.Context, connectionID, del
 		a.RunJob(jobID)
 	}()
 	return nil
+}
+
+// Control pauses, resumes, or cancels a ticket, named by its Linear ID or
+// identifier, and reports a pause or cancel in Linear before returning.
+func (a *Intake) Control(ctx context.Context, issue, action string) error {
+	i, err := a.Linear.ReadIssue(ctx, issue)
+	if err != nil {
+		return err
+	}
+	jobID, err := a.Store.Control(ctx, i.ID, action)
+	if err != nil || jobID == "" {
+		return err
+	}
+	a.RunJob(jobID) // if it fails, it stays pending for a worker
+	return nil
+}
+
+// halt reports a pause or cancel. It first turns off auto-merge on an open
+// PR, so nothing merges; a PR that already merged is reported, not undone.
+// shortcut: a pause does not stop a running agent; its result is discarded when it finishes.
+func (a *Intake) halt(ctx context.Context, job store.Job, p store.SessionParams, word string) error {
+	issue, err := a.Linear.ReadIssue(ctx, p.IssueID)
+	if err != nil {
+		return err
+	}
+	msg := word + "."
+	c, err := a.Store.LoadChange(ctx, job.WorkflowID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if c.PRNumber != 0 {
+		pr, err := a.GitHub.GetPullRequest(ctx, c.Repository, c.PRNumber)
+		if err != nil {
+			return err
+		}
+		switch {
+		case pr.Merged:
+			msg = fmt.Sprintf("%s, but %s had already merged as %.7s.", word, pr.URL, pr.MergeSHA)
+		case pr.State == "open":
+			if pr.AutoMerge {
+				if err := a.GitHub.DisableAutoMerge(ctx, pr.NodeID); err != nil {
+					return err
+				}
+			}
+			msg = word + ". Auto-merge is off on " + pr.URL + ", so nothing merges."
+		}
+	}
+	if job.Kind == "pause_change" {
+		msg += " Resume with `aier resume " + issue.Identifier + "`."
+	}
+	// shortcut: a lost response can repeat the report on retry; it is rare and harmless.
+	if err := a.Linear.Respond(ctx, p.SessionID, msg); err != nil {
+		return err
+	}
+	return a.Store.CompleteControl(ctx, job)
 }

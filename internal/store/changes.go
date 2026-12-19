@@ -112,16 +112,17 @@ func (s Store) CompleteWatch(ctx context.Context, job Job, p SessionParams, merg
 }
 
 // ReceivePullRequestMerged records a merge webhook and schedules completion
-// for the ticket whose PR merged. A merge of any other PR is recorded only.
+// for the active ticket whose PR merged. A merge of any other PR, or of a
+// paused ticket's PR, is recorded only; resuming finds the merge.
 func (s Store) ReceivePullRequestMerged(ctx context.Context, connectionID, deliveryID string, m github.MergedPullRequest) (jobID string, err error) {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return "", err
 	}
 	defer tx.Rollback()
-	var workflowID string
-	err = tx.QueryRowContext(ctx, `SELECT workflow_id FROM changes WHERE repository = $1 AND pr_number = $2`,
-		m.Repository, m.Number).Scan(&workflowID)
+	var workflowID, lifecycle string
+	err = tx.QueryRowContext(ctx, `SELECT c.workflow_id, w.lifecycle FROM changes c JOIN workflows w ON w.id = c.workflow_id
+		WHERE c.repository = $1 AND c.pr_number = $2`, m.Repository, m.Number).Scan(&workflowID, &lifecycle)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return "", err
 	}
@@ -129,7 +130,7 @@ func (s Store) ReceivePullRequestMerged(ctx context.Context, connectionID, deliv
 	if workflowID != "" {
 		wf = &workflowID
 	}
-	if first, err := recordDelivery(ctx, tx, connectionID, deliveryID, "github.pull_request.merged", wf, nil); err != nil || !first || wf == nil {
+	if first, err := recordDelivery(ctx, tx, connectionID, deliveryID, "github.pull_request.merged", wf, nil); err != nil || !first || lifecycle != "active" {
 		if err == nil {
 			err = tx.Commit()
 		}

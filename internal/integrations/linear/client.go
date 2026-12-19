@@ -82,13 +82,14 @@ func (c Client) Posted(ctx context.Context, sessionID, marker string) (bool, err
 
 // Issue is the ticket context a coding attempt needs.
 type Issue struct {
-	Identifier, Title, Description, URL string
+	ID, Identifier, Title, Description, URL string
 }
 
-// ReadIssue fetches the issue's identifier, text, and link.
+// ReadIssue fetches the issue's ID, identifier, text, and link. issueID may
+// be an ID or an identifier such as ENG-12.
 func (c Client) ReadIssue(ctx context.Context, issueID string) (Issue, error) {
 	var out struct{ Issue Issue }
-	err := c.do(ctx, `query($id: String!) { issue(id: $id) { identifier title description url } }`,
+	err := c.do(ctx, `query($id: String!) { issue(id: $id) { id identifier title description url } }`,
 		map[string]any{"id": issueID}, &out)
 	if err == nil && out.Issue.Identifier == "" {
 		err = errors.New("Linear returned no issue")

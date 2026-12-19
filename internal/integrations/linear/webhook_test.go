@@ -74,6 +74,10 @@ func TestParseSessionEvent(t *testing.T) {
 	if err != nil || !ok || got != (linear.SessionEvent{Action: linear.Prompted, OrganizationID: "o", SessionID: "s", Body: "pause"}) {
 		t.Fatalf("prompted = %+v, %t, %v", got, ok, err)
 	}
+	stop := `{"type":"AgentSessionEvent","action":"prompted","organizationId":"o","agentSession":{"id":"s"},"agentActivity":{"signal":"stop","content":{"type":"prompt","body":"Stop"}}}`
+	if got, ok, err = linear.ParseSessionEvent([]byte(stop)); err != nil || !ok || got.Signal != linear.Stop {
+		t.Fatalf("stop = %+v, %t, %v", got, ok, err)
+	}
 	noAppUser := `{"type":"AgentSessionEvent","action":"created","organizationId":"o","agentSession":{"id":"s","issue":{"id":"i"}}}`
 	if _, ok, err := linear.ParseSessionEvent([]byte(noAppUser)); !ok || err != nil {
 		t.Fatalf("created session without appUserId = %t, %v; want accepted", ok, err)

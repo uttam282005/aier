@@ -79,7 +79,7 @@ func (f *fakeLinear) Respond(_ context.Context, sessionID, body string) error {
 }
 
 func (f *fakeLinear) ReadIssue(_ context.Context, issueID string) (linear.Issue, error) {
-	return linear.Issue{Identifier: strings.ToUpper(issueID), Title: "Fix " + issueID, Description: "Details",
+	return linear.Issue{ID: issueID, Identifier: strings.ToUpper(issueID), Title: "Fix " + issueID, Description: "Details",
 		URL: "https://linear.app/t/issue/" + issueID}, nil
 }
 

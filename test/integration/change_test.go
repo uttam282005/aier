@@ -39,6 +39,7 @@ type fakeGitHub struct {
 	prs                map[int]*github.PullRequest
 	pushes             int
 	loseCreateResponse bool
+	onCreate           func() // runs after the PR exists, as if something happened meanwhile
 }
 
 func newFakeGitHub() *fakeGitHub {
@@ -94,6 +95,13 @@ func (g *fakeGitHub) CreatePullRequest(_ context.Context, _ string, n github.New
 	pr := &github.PullRequest{Number: number, NodeID: fmt.Sprint("PR_", number), URL: "https://github.com/o/r/pull/" + n.Head,
 		State: "open", HeadSHA: g.branches[n.Head]}
 	g.prs[number] = pr
+	if g.onCreate != nil {
+		hook := g.onCreate
+		g.onCreate = nil
+		g.mu.Unlock()
+		hook()
+		g.mu.Lock()
+	}
 	if g.loseCreateResponse {
 		g.loseCreateResponse = false
 		return github.PullRequest{}, errors.New("response lost")
@@ -116,6 +124,17 @@ func (g *fakeGitHub) EnableAutoMerge(_ context.Context, nodeID, headSHA string) 
 				return errors.New("head moved")
 			}
 			pr.AutoMerge = true
+		}
+	}
+	return nil
+}
+
+func (g *fakeGitHub) DisableAutoMerge(_ context.Context, nodeID string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, pr := range g.prs {
+		if pr.NodeID == nodeID {
+			pr.AutoMerge = false
 		}
 	}
 	return nil
@@ -282,6 +301,88 @@ func TestTicketToMerge(t *testing.T) {
 		}
 		if lifecycle("t3") != "suspended" || !strings.Contains(lin.replies["session-t3"], "pushed") {
 			t.Fatalf("lifecycle %q, reply %q; want suspended with an explanation", lifecycle("t3"), lin.replies["session-t3"])
+		}
+	})
+
+	stopIn := func(issue string) {
+		t.Helper()
+		e := linear.SessionEvent{Action: linear.Prompted, OrganizationID: "org", SessionID: "session-" + issue, Signal: linear.Stop}
+		if err := intake.ReceiveLinearSession(ctx, linearConn, "stop-"+issue, e); err != nil {
+			t.Fatal(err)
+		}
+		drain()
+	}
+
+	t.Run("stop in Linear turns auto-merge off, and resume turns it back on", func(t *testing.T) {
+		delegate("t5")
+		if pr, _ := gh.pr("aier/t5"); !pr.AutoMerge {
+			t.Fatal("auto-merge not enabled before the pause")
+		}
+		stopIn("t5")
+		pr, _ := gh.pr("aier/t5")
+		if pr.AutoMerge || lifecycle("t5") != "paused" || !strings.Contains(lin.replies["session-t5"], "Auto-merge is off") {
+			t.Fatalf("auto-merge %t, lifecycle %q, reply %q; want off, paused, reported", pr.AutoMerge, lifecycle("t5"), lin.replies["session-t5"])
+		}
+		makeDue("watch_pull_request") // the old watcher was invalidated, so nothing completes
+		drain()
+		if lifecycle("t5") != "paused" {
+			t.Fatalf("lifecycle %q after polling; want paused", lifecycle("t5"))
+		}
+		if err := intake.Control(ctx, "t5", "resume"); err != nil {
+			t.Fatal(err)
+		}
+		drain()
+		if pr, _ := gh.pr("aier/t5"); !pr.AutoMerge || lifecycle("t5") != "active" {
+			t.Fatalf("auto-merge %t, lifecycle %q; want back on and active", pr.AutoMerge, lifecycle("t5"))
+		}
+		if err := intake.Control(ctx, "t5", "resume"); !errors.Is(err, store.ErrNotControllable) {
+			t.Fatalf("second resume = %v; want ErrNotControllable", err)
+		}
+	})
+
+	t.Run("a persisted pause prevents a planned push after a restart", func(t *testing.T) {
+		lin.delegations["t6"] = delegated
+		e := linear.SessionEvent{Action: linear.Created, OrganizationID: "org", SessionID: "session-t6", IssueID: "t6"}
+		if err := intake.ReceiveLinearSession(ctx, linearConn, "delivery-t6", e); err != nil {
+			t.Fatal(err)
+		}
+		intake.Wait()
+		for planned := false; !planned && intake.RunDue(ctx); {
+			db.QueryRow(`SELECT EXISTS (SELECT 1 FROM jobs WHERE kind = 'publish_change' AND status = 'pending'
+				AND params->>'issue_id' = 't6')`).Scan(&planned)
+		}
+		if err := intake.Control(ctx, "t6", "pause"); err != nil {
+			t.Fatal(err)
+		}
+		drain() // a fresh dispatcher
+		if _, pushed := gh.branches["aier/t6"]; pushed || lifecycle("t6") != "paused" {
+			t.Fatalf("pushed %t, lifecycle %q; want no push while paused", pushed, lifecycle("t6"))
+		}
+		if err := intake.Control(ctx, "t6", "cancel"); err != nil || lifecycle("t6") != "cancelled" {
+			t.Fatalf("cancel = %v, lifecycle %q", err, lifecycle("t6"))
+		}
+		if err := intake.Control(ctx, "t6", "resume"); !errors.Is(err, store.ErrNotControllable) {
+			t.Fatalf("resume after cancel = %v; want ErrNotControllable", err)
+		}
+	})
+
+	t.Run("a pause during publishing prevents auto-merge", func(t *testing.T) {
+		gh.onCreate = func() {
+			if err := intake.Control(ctx, "t7", "pause"); err != nil {
+				t.Error(err)
+			}
+		}
+		delegate("t7")
+		pr, ok := gh.pr("aier/t7")
+		if !ok || pr.AutoMerge || lifecycle("t7") != "paused" {
+			t.Fatalf("PR found %t, auto-merge %t, lifecycle %q; want a PR without auto-merge", ok, pr.AutoMerge, lifecycle("t7"))
+		}
+	})
+
+	t.Run("stop with nothing running says so", func(t *testing.T) {
+		stopIn("t1") // completed earlier
+		if lin.replies["session-t1"] != "Nothing is running on this issue, so there is nothing to stop." {
+			t.Fatalf("reply %q", lin.replies["session-t1"])
 		}
 	})
 

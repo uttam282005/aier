@@ -72,8 +72,6 @@ func ParseSessionEvent(raw []byte) (e SessionEvent, ok bool, err error) {
 			} `json:"issue"`
 		} `json:"agentSession"`
 		AgentActivity struct {
-			// unverified: Linear documents the stop signal but not its webhook path;
-			// this follows the AgentActivity.signal field of the GraphQL API.
 			Signal  string `json:"signal"`
 			Content struct {
 				Body string `json:"body"`

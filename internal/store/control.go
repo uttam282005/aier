@@ -12,6 +12,9 @@ import (
 // ErrNotControllable means the workflow's lifecycle does not allow the action.
 var ErrNotControllable = errors.New("workflow cannot take that action now")
 
+// ErrInstallationPaused means an operator paused the entire installation.
+var ErrInstallationPaused = errors.New("installation is paused")
+
 // controls maps an action to the lifecycles it applies to and the one it sets.
 var controls = map[string]struct {
 	from []string
@@ -25,8 +28,7 @@ var controls = map[string]struct {
 }
 
 // Control pauses, resumes, or cancels the workflow of a Linear issue. It
-// returns the job that reports a pause or cancel, which the caller may run at
-// once; a resume returns "" and leaves its work to the worker.
+// returns the report job (pause, cancel, or resume), which the caller may run at once.
 func (s Store) Control(ctx context.Context, issueID, action string) (jobID string, err error) {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -42,7 +44,7 @@ func (s Store) Control(ctx context.Context, issueID, action string) (jobID strin
 	if err != nil {
 		return "", err
 	}
-	if jobID, err = control(ctx, tx, workflowID, action); err != nil {
+	if jobID, err = control(ctx, tx, workflowID, action, ""); err != nil {
 		return "", err
 	}
 	return jobID, tx.Commit()
@@ -50,9 +52,10 @@ func (s Store) Control(ctx context.Context, issueID, action string) (jobID strin
 
 // control advances the workflow's control version and invalidates its
 // pending and running work, so no older job can finish or write. The row lock
-// it takes waits for a write already inside Guard. A pause or cancel schedules
-// its report; a resume or replan schedules the next step from what already exists.
-func control(ctx context.Context, tx *sql.Tx, workflowID, action string) (jobID string, err error) {
+// it takes waits for a write already inside Guard. A pause, cancel, or resume
+// schedules its report (in sessionID if given, otherwise the latest session);
+// a resume or replan schedules the next step from what already exists.
+func control(ctx context.Context, tx *sql.Tx, workflowID, action, sessionID string) (jobID string, err error) {
 	c, ok := controls[action]
 	if !ok {
 		return "", fmt.Errorf("unknown control action %q", action)
@@ -75,12 +78,15 @@ func control(ctx context.Context, tx *sql.Tx, workflowID, action string) (jobID 
 	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET status = 'done', result = 'superseded',
 		lease_token = NULL, lease_expires_at = NULL
 		WHERE workflow_id = $1 AND status = 'pending'
-		  AND kind IN ('plan_change', 'run_attempt', 'publish_change', 'watch_pull_request', 'complete_change', 'pause_change')`, workflowID); err != nil {
+		  AND kind IN ('plan_change', 'run_attempt', 'publish_change', 'watch_pull_request', 'complete_change', 'pause_change', 'resume_change')`, workflowID); err != nil {
 		return "", err
 	}
 	p, err := sessionParams(ctx, tx, workflowID)
 	if err != nil {
 		return "", err
+	}
+	if sessionID != "" {
+		p.SessionID = sessionID
 	}
 	if action == "pause" || action == "cancel" {
 		return schedule(ctx, tx, &workflowID, action+"_change", action+"_change:"+workflowID, p, 40, 0)
@@ -94,25 +100,37 @@ func control(ctx context.Context, tx *sql.Tx, workflowID, action string) (jobID 
 	} else {
 		_, err = schedule(ctx, tx, &workflowID, "plan_change", "plan_change:"+workflowID, p, 10, 0)
 	}
-	return "", err
+	if err != nil || action != "resume" {
+		return "", err
+	}
+	return schedule(ctx, tx, &workflowID, "resume_change", "resume_change:"+workflowID, p, 40, 0)
 }
 
 // Guard runs a write that could merge code while holding the workflow's row
-// lock, and only while job still holds its lease. A pause therefore either
-// waits for the write and then undoes it, or prevents it.
+// lock, only while job still holds its lease and its installation is not paused.
+// A pause therefore either waits for the write and then undoes it, or prevents it.
 func (s Store) Guard(ctx context.Context, job Job, write func() error) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	var held bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM jobs WHERE id = $2 AND lease_token = $3 AND status = 'pending')
-		FROM workflows WHERE id = $1 FOR UPDATE`, job.WorkflowID, job.ID, job.Token).Scan(&held); err != nil {
+	var held, paused bool
+	if err := tx.QueryRowContext(ctx, `SELECT
+			EXISTS (SELECT 1 FROM jobs WHERE id = $2 AND lease_token = $3 AND status = 'pending'),
+			i.paused
+		FROM workflows w
+		JOIN resource_references r ON r.id = w.ticket_reference_id
+		JOIN integration_connections c ON c.id = r.connection_id
+		JOIN installations i ON i.id = c.installation_id
+		WHERE w.id = $1 FOR UPDATE OF w`, job.WorkflowID, job.ID, job.Token).Scan(&held, &paused); err != nil {
 		return err
 	}
 	if !held {
 		return ErrLeaseLost
+	}
+	if paused {
+		return ErrInstallationPaused
 	}
 	if err := write(); err != nil {
 		return err
@@ -120,7 +138,45 @@ func (s Store) Guard(ctx context.Context, job Job, write func() error) error {
 	return tx.Commit()
 }
 
-// CompleteControl completes a pause or cancel report.
+// LeaseHeld reports whether job is still pending and owned by job.Token.
+func (s Store) LeaseHeld(ctx context.Context, job Job) (bool, error) {
+	var held bool
+	err := s.DB.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM jobs WHERE id = $1 AND status = 'pending' AND lease_token = $2
+	)`, job.ID, job.Token).Scan(&held)
+	return held, err
+}
+
+// SetInstallationPaused pauses or resumes an installation without altering
+// individual workflows' lifecycles. When installationID is empty, it applies
+// to the sole installation in the database.
+func (s Store) SetInstallationPaused(ctx context.Context, installationID string, paused bool) error {
+	var res sql.Result
+	var err error
+	if installationID != "" {
+		res, err = s.DB.ExecContext(ctx, `UPDATE installations SET paused = $2,
+			control_version = control_version + 1, updated_at = now() WHERE id = $1`, installationID, paused)
+	} else {
+		var count int
+		if err = s.DB.QueryRowContext(ctx, `SELECT count(*) FROM installations`).Scan(&count); err != nil {
+			return err
+		}
+		if count != 1 {
+			return fmt.Errorf("expected exactly 1 installation, found %d; pass its ID", count)
+		}
+		res, err = s.DB.ExecContext(ctx, `UPDATE installations SET paused = $1,
+			control_version = control_version + 1, updated_at = now()`, paused)
+	}
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("installation %q not found", installationID)
+	}
+	return nil
+}
+
+// CompleteControl completes a pause, cancel, or resume report.
 func (s Store) CompleteControl(ctx context.Context, job Job) error {
 	return s.complete(ctx, job, "reported", func(*sql.Tx) error { return nil })
 }

@@ -53,6 +53,9 @@ type Agent interface {
 // then posts the intended behavior and acceptance criteria, a question, a
 // smaller scope, or the reason to hand the ticket back.
 func (a *Intake) plan(ctx context.Context, job store.Job, p store.SessionParams) error {
+	if job.Attempts > maxTries {
+		return a.stop(ctx, job, p, "plan_failed", fmt.Sprintf("Planning failed %d times, so I stopped. An operator can check the worker log.", maxTries))
+	}
 	issue, err := a.Linear.ReadIssue(ctx, p.IssueID)
 	if err != nil {
 		return err
@@ -301,7 +304,7 @@ func (a *Intake) ReceivePullRequestMerged(ctx context.Context, connectionID, del
 }
 
 // Control pauses, resumes, or cancels a ticket, named by its Linear ID or
-// identifier, and reports a pause or cancel in Linear before returning.
+// identifier, and reports the change in Linear before returning.
 func (a *Intake) Control(ctx context.Context, issue, action string) error {
 	i, err := a.Linear.ReadIssue(ctx, issue)
 	if err != nil {
@@ -317,13 +320,13 @@ func (a *Intake) Control(ctx context.Context, issue, action string) error {
 
 // halt reports a pause or cancel. It first turns off auto-merge on an open
 // PR, so nothing merges; a PR that already merged is reported, not undone.
-// shortcut: a pause does not stop a running agent; its result is discarded when it finishes.
 func (a *Intake) halt(ctx context.Context, job store.Job, p store.SessionParams, word string) error {
 	issue, err := a.Linear.ReadIssue(ctx, p.IssueID)
 	if err != nil {
 		return err
 	}
 	msg := word + "."
+	merged := false
 	c, err := a.Store.LoadChange(ctx, job.WorkflowID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
@@ -335,6 +338,7 @@ func (a *Intake) halt(ctx context.Context, job store.Job, p store.SessionParams,
 		}
 		switch {
 		case pr.Merged:
+			merged = true
 			msg = fmt.Sprintf("%s, but %s had already merged as %.7s.", word, pr.URL, pr.MergeSHA)
 		case pr.State == "open":
 			if pr.AutoMerge {
@@ -345,11 +349,29 @@ func (a *Intake) halt(ctx context.Context, job store.Job, p store.SessionParams,
 			msg = word + ". Auto-merge is off on " + pr.URL + ", so nothing merges."
 		}
 	}
-	if job.Kind == "pause_change" {
+	if job.Kind == "pause_change" && !merged {
 		msg += " Resume with `aier resume " + issue.Identifier + "`."
 	}
 	// shortcut: a lost response can repeat the report on retry; it is rare and harmless.
 	if err := a.Linear.Respond(ctx, p.SessionID, msg); err != nil {
+		return err
+	}
+	return a.Store.CompleteControl(ctx, job)
+}
+
+// resumeNote posts a progress thought so the session reflects that work resumed
+// and stays active while the follow-up job runs.
+func (a *Intake) resumeNote(ctx context.Context, job store.Job, p store.SessionParams) error {
+	_, changed, err := a.Store.WorkflowState(ctx, job.WorkflowID)
+	if err != nil {
+		return err
+	}
+	msg := "Resumed. Planning the change."
+	if changed {
+		msg = "Resumed. Re-checking the pull request."
+	}
+	// shortcut: a lost response can repeat the note on retry; it is rare and harmless.
+	if err := a.Linear.Think(ctx, p.SessionID, msg); err != nil {
 		return err
 	}
 	return a.Store.CompleteControl(ctx, job)

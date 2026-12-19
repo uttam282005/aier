@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/uttam282005/aier/internal/integrations/linear"
@@ -19,6 +20,7 @@ const (
 	jobTimeout  = 30 * time.Second
 	jobLease    = time.Minute // longer than jobTimeout, so a live holder never loses its lease
 	idlePoll    = time.Second
+	leasePoll   = 2 * time.Second
 	staleAfter  = 30 * time.Minute // Linear marks a session stale after 30 minutes without activity
 )
 
@@ -59,6 +61,7 @@ type Intake struct {
 	Agent  Agent
 	// shortcut: one pilot repository for every ticket; map it per Linear project when a second repository joins.
 	Repository string
+	LeasePoll  time.Duration // how often long jobs verify their lease is still held; default leasePoll
 	Log        *slog.Logger
 	wg         sync.WaitGroup
 }
@@ -131,17 +134,63 @@ func (a *Intake) execute(job store.Job, ok bool, claimErr error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	var leaseLost atomic.Bool
+	if _, ok := longJobs[job.Kind]; ok {
+		done := make(chan struct{})
+		stopped := make(chan struct{})
+		interval := a.LeasePoll
+		if interval <= 0 {
+			interval = leasePoll
+		}
+		go func() {
+			defer close(stopped)
+			a.watchLease(ctx, done, job, interval, &leaseLost, cancel)
+		}()
+		defer func() {
+			close(done)
+			<-stopped
+		}()
+	}
 	err := a.run(ctx, job)
 	if err == nil {
 		return
 	}
-	if errors.Is(err, store.ErrLeaseLost) {
-		log.Warn("job lease lost; another worker holds it")
+	if errors.Is(err, store.ErrLeaseLost) || leaseLost.Load() {
+		log.Warn("job lease lost; stopped")
+		return
+	}
+	if errors.Is(err, store.ErrInstallationPaused) {
+		log.Info("installation paused; deferring job")
+		if err := a.Store.DeferJob(ctx, job, 10*time.Second); err != nil {
+			log.Error("defer paused job", "error", err)
+		}
 		return
 	}
 	log.Warn("job failed, will retry", "error", err)
 	if err := a.Store.RetryJob(ctx, job, err, backoff(job.Attempts)); err != nil {
 		log.Error("record job retry", "error", err) // the lease expires and the job becomes claimable again
+	}
+}
+
+// watchLease cancels ctx promptly when a pause or cancel clears the job's
+// lease, so a running coding container is killed instead of running to completion.
+func (a *Intake) watchLease(ctx context.Context, done <-chan struct{}, job store.Job, interval time.Duration, leaseLost *atomic.Bool, cancel context.CancelFunc) {
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			held, err := a.Store.LeaseHeld(ctx, job)
+			if err == nil && !held {
+				leaseLost.Store(true)
+				cancel()
+				return
+			}
+		}
 	}
 }
 
@@ -180,6 +229,8 @@ func (a *Intake) run(ctx context.Context, job store.Job) error {
 		return a.halt(ctx, job, p, "Paused")
 	case "cancel_change":
 		return a.halt(ctx, job, p, "Cancelled")
+	case "resume_change":
+		return a.resumeNote(ctx, job, p)
 	default:
 		return fmt.Errorf("unknown job kind %q", job.Kind)
 	}

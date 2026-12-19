@@ -23,17 +23,19 @@ import (
 	"github.com/uttam282005/aier/migrations"
 )
 
-const usage = `usage: aier migrate | serve | worker | pause|resume|cancel <issue>
+const usage = `usage: aier migrate | serve | worker | pause|resume|cancel <issue> | pause-all|resume-all [installation-id]
 
-  migrate  apply database migrations (AIER_DATABASE_URL)
-  serve    receive webhooks (adds AIER_LINEAR_WEBHOOK_SECRET, AIER_GITHUB_WEBHOOK_SECRET,
-           optional AIER_LISTEN_ADDR, default :8080)
-  worker   run due and abandoned jobs, including coding attempts (adds optional
-           AIER_RUNNER_IMAGE, default aier-runner:dev, and AIER_CODEX_AUTH_FILE,
-           default ~/.codex/auth.json)
-  pause    stop a ticket's work and turn off auto-merge on its PR (issue: ENG-12 or its ID)
-  resume   continue a paused ticket from its existing change, re-checking the PR head
-  cancel   stop a ticket for good
+  migrate     apply database migrations (AIER_DATABASE_URL)
+  serve       receive webhooks (adds AIER_LINEAR_WEBHOOK_SECRET, AIER_GITHUB_WEBHOOK_SECRET,
+              optional AIER_LISTEN_ADDR, default :8080)
+  worker      run due and abandoned jobs, including coding attempts (adds optional
+              AIER_RUNNER_IMAGE, default aier-runner:dev, and AIER_CODEX_AUTH_FILE,
+              default ~/.codex/auth.json)
+  pause       stop a ticket's work and turn off auto-merge on its PR (issue: ENG-12 or its ID)
+  resume      continue a paused ticket from its existing change, re-checking the PR head
+  cancel      stop a ticket for good
+  pause-all   pause an entire installation (AIER_DATABASE_URL only)
+  resume-all  resume an entire installation (AIER_DATABASE_URL only)
 
 serve, worker, pause, resume, and cancel need AIER_DATABASE_URL, AIER_LINEAR_TOKEN, AIER_GITHUB_APP_ID,
 AIER_GITHUB_INSTALLATION_ID, AIER_GITHUB_PRIVATE_KEY_FILE, and AIER_GITHUB_REPOSITORY (owner/name).`
@@ -53,7 +55,8 @@ func run(ctx context.Context, args []string) error {
 		return nil
 	}
 	control := len(args) == 2 && (args[0] == "pause" || args[0] == "resume" || args[0] == "cancel")
-	if !control && (len(args) != 1 || (args[0] != "migrate" && args[0] != "serve" && args[0] != "worker")) {
+	installControl := (len(args) == 1 || len(args) == 2) && (args[0] == "pause-all" || args[0] == "resume-all")
+	if !control && !installControl && (len(args) != 1 || (args[0] != "migrate" && args[0] != "serve" && args[0] != "worker")) {
 		return errors.New(usage)
 	}
 	db, err := openDB()
@@ -66,6 +69,17 @@ func run(ctx context.Context, args []string) error {
 			return err
 		}
 		fmt.Println("database migrations are up to date")
+		return nil
+	}
+	if installControl {
+		id := ""
+		if len(args) == 2 {
+			id = args[1]
+		}
+		if err := (store.Store{DB: db}).SetInstallationPaused(ctx, id, args[0] == "pause-all"); err != nil {
+			return err
+		}
+		fmt.Println(args[0] + ": done")
 		return nil
 	}
 	token := os.Getenv("AIER_LINEAR_TOKEN")

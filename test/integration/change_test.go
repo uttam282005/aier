@@ -27,14 +27,22 @@ type fakeAgent struct {
 	result     runner.Result
 	err        error
 	planPrompt string // the latest plan prompt
+	onRun      func(context.Context)
+	onPlan     func(context.Context)
 }
 
-func (a *fakeAgent) Plan(_ context.Context, _, prompt string) (runner.Plan, error) {
+func (a *fakeAgent) Plan(ctx context.Context, _, prompt string) (runner.Plan, error) {
 	a.planPrompt = prompt
+	if a.onPlan != nil {
+		a.onPlan(ctx)
+	}
 	return a.plan, a.err
 }
 
-func (a *fakeAgent) Run(context.Context, string, string) (runner.Result, error) {
+func (a *fakeAgent) Run(ctx context.Context, _, _ string) (runner.Result, error) {
+	if a.onRun != nil {
+		a.onRun(ctx)
+	}
 	return a.result, a.err
 }
 
@@ -196,7 +204,7 @@ func TestTicketToMerge(t *testing.T) {
 	proceed := runner.Plan{Decision: "proceed", IntendedBehavior: "x changes", AcceptanceCriteria: []string{"x is changed"}}
 	agent := &fakeAgent{plan: proceed, result: runner.Result{Patch: "diff --git a/x b/x\n", Summary: "Changed x."}}
 	intake := &app.Intake{Store: st, Linear: lin, GitHub: gh, Agent: agent, Repository: "o/r",
-		Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+		LeasePoll: 10 * time.Millisecond, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 
 	drain := func() {
 		intake.Wait()
@@ -345,6 +353,9 @@ func TestTicketToMerge(t *testing.T) {
 		if pr, _ := gh.pr("aier/t5"); !pr.AutoMerge || lifecycle("t5") != "active" {
 			t.Fatalf("auto-merge %t, lifecycle %q; want back on and active", pr.AutoMerge, lifecycle("t5"))
 		}
+		if !slices.Contains(lin.activities["session-t5"], "Resumed. Re-checking the pull request.") {
+			t.Fatalf("activities %q; want resume thought", lin.activities["session-t5"])
+		}
 		if err := intake.Control(ctx, "t5", "resume"); !errors.Is(err, store.ErrNotControllable) {
 			t.Fatalf("second resume = %v; want ErrNotControllable", err)
 		}
@@ -459,6 +470,188 @@ func TestTicketToMerge(t *testing.T) {
 		delegate("t9")
 		if _, ok := gh.pr("aier/t9"); ok || lifecycle("t9") != "redirected" || lin.replies["session-t9"] != "This needs the API repository." {
 			t.Fatalf("lifecycle %q, reply %q; want redirected with the reason", lifecycle("t9"), lin.replies["session-t9"])
+		}
+	})
+
+	t.Run("stop on an older session reports to that session", func(t *testing.T) {
+		agent.plan = proceed
+		agent.result = runner.Result{Patch: "diff --git a/x b/x\n", Summary: "Changed x."}
+		delegate("t10")
+		// Open a second session on the same active issue.
+		e := linear.SessionEvent{Action: linear.Created, OrganizationID: "org", SessionID: "session-t10-new", IssueID: "t10"}
+		if err := intake.ReceiveLinearSession(ctx, linearConn, "delivery-t10-new", e); err != nil {
+			t.Fatal(err)
+		}
+		drain()
+		// Click Stop on the first session.
+		stop := linear.SessionEvent{Action: linear.Prompted, OrganizationID: "org", SessionID: "session-t10", Signal: linear.Stop}
+		if err := intake.ReceiveLinearSession(ctx, linearConn, "stop-t10-old", stop); err != nil {
+			t.Fatal(err)
+		}
+		drain()
+		if !strings.Contains(lin.replies["session-t10"], "Paused.") {
+			t.Fatalf("old session reply %q; want pause report", lin.replies["session-t10"])
+		}
+		if strings.Contains(lin.replies["session-t10-new"], "Paused.") {
+			t.Fatalf("new session unexpectedly got pause report %q", lin.replies["session-t10-new"])
+		}
+	})
+
+	t.Run("pausing cancels a running attempt promptly", func(t *testing.T) {
+		started := make(chan struct{})
+		cancelled := make(chan struct{})
+		agent.onRun = func(runCtx context.Context) {
+			close(started)
+			<-runCtx.Done()
+			close(cancelled)
+		}
+		defer func() { agent.onRun = nil }()
+
+		lin.delegations["t11"] = delegated
+		e := linear.SessionEvent{Action: linear.Created, OrganizationID: "org", SessionID: "session-t11", IssueID: "t11"}
+		if err := intake.ReceiveLinearSession(ctx, linearConn, "delivery-t11", e); err != nil {
+			t.Fatal(err)
+		}
+		intake.Wait()
+		workerDone := make(chan struct{})
+		go func() {
+			defer close(workerDone)
+			for intake.RunDue(ctx) {
+			}
+		}()
+		select {
+		case <-started:
+		case <-time.After(3 * time.Second):
+			t.Fatal("attempt did not start")
+		}
+		if err := intake.Control(ctx, "t11", "pause"); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-cancelled:
+		case <-time.After(2 * time.Second):
+			t.Fatal("running attempt was not cancelled after pause")
+		}
+		<-workerDone
+		if lifecycle("t11") != "paused" {
+			t.Fatalf("lifecycle %q; want paused", lifecycle("t11"))
+		}
+		// Resuming a paused ticket with no change posts a planning resume note.
+		if err := intake.Control(ctx, "t11", "resume"); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(lin.activities["session-t11"], "Resumed. Planning the change.") {
+			t.Fatalf("activities %q; want planning resume thought", lin.activities["session-t11"])
+		}
+		agent.onRun = nil
+		drain()
+		if _, ok := gh.pr("aier/t11"); !ok || lifecycle("t11") != "active" {
+			t.Fatalf("PR found %t, lifecycle %q; want resumed ticket to open a PR", ok, lifecycle("t11"))
+		}
+	})
+
+	t.Run("maxTries caps repeated non-agent failures on attempt and plan", func(t *testing.T) {
+		for _, tc := range []struct {
+			issue, kind, wantResult string
+		}{
+			{"t12", "run_attempt", "attempt_failed"},
+			{"t13", "plan_change", "plan_failed"},
+		} {
+			lin.delegations[tc.issue] = delegated
+			e := linear.SessionEvent{Action: linear.Created, OrganizationID: "org", SessionID: "session-" + tc.issue, IssueID: tc.issue}
+			if err := intake.ReceiveLinearSession(ctx, linearConn, "delivery-"+tc.issue, e); err != nil {
+				t.Fatal(err)
+			}
+			intake.Wait()
+			// Fast-forward until the target job exists, then simulate 5 prior failed attempts.
+			for {
+				var exists bool
+				db.QueryRow(`SELECT EXISTS (SELECT 1 FROM jobs WHERE kind = $1 AND status = 'pending'
+					AND params->>'issue_id' = $2)`, tc.kind, tc.issue).Scan(&exists)
+				if exists {
+					break
+				}
+				if !intake.RunDue(ctx) {
+					t.Fatalf("%s job never scheduled for %s", tc.kind, tc.issue)
+				}
+			}
+			if _, err := db.Exec(`UPDATE jobs SET attempts = 5 WHERE kind = $1 AND status = 'pending'
+				AND params->>'issue_id' = $2`, tc.kind, tc.issue); err != nil {
+				t.Fatal(err)
+			}
+			drain()
+			var got string
+			if err := db.QueryRow(`SELECT result FROM jobs WHERE kind = $1 AND params->>'issue_id' = $2
+				ORDER BY created_at DESC LIMIT 1`, tc.kind, tc.issue).Scan(&got); err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.wantResult || lifecycle(tc.issue) != "suspended" {
+				t.Fatalf("%s: result %q, lifecycle %q; want %q, suspended", tc.issue, got, lifecycle(tc.issue), tc.wantResult)
+			}
+		}
+	})
+
+	t.Run("pause omits resume hint when PR already merged", func(t *testing.T) {
+		delegate("t14")
+		gh.merge("aier/t14")
+		if err := intake.Control(ctx, "t14", "pause"); err != nil {
+			t.Fatal(err)
+		}
+		reply := lin.replies["session-t14"]
+		if !strings.Contains(reply, "already merged") || strings.Contains(reply, "aier resume") {
+			t.Fatalf("reply %q; want merged notice without resume command", reply)
+		}
+	})
+
+	t.Run("installation pause blocks mutating claims and Guard without altering ticket lifecycle", func(t *testing.T) {
+		var installID string
+		if err := db.QueryRow(`SELECT id FROM installations LIMIT 1`).Scan(&installID); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.SetInstallationPaused(ctx, "", true); err != nil {
+			t.Fatal(err)
+		}
+		// A delegated ticket can still be acknowledged and assessed, but plan_change stays unclaimed.
+		delegate("t15")
+		if lifecycle("t15") != "active" {
+			t.Fatalf("lifecycle %q; want active while installation paused", lifecycle("t15"))
+		}
+		var planStatus string
+		if err := db.QueryRow(`SELECT status FROM jobs WHERE kind = 'plan_change' AND params->>'issue_id' = 't15'`).Scan(&planStatus); err != nil {
+			t.Fatal(err)
+		}
+		if planStatus != "pending" {
+			t.Fatalf("plan_change status %q; want pending while installation paused", planStatus)
+		}
+		// Verify Guard refuses a write when the installation is paused.
+		var wfID string
+		if err := db.QueryRow(`SELECT w.id FROM workflows w JOIN resource_references r ON r.id = w.ticket_reference_id
+			WHERE r.external_id = 't15'`).Scan(&wfID); err != nil {
+			t.Fatal(err)
+		}
+		var jobID, token string
+		if err := db.QueryRow(`UPDATE jobs SET lease_token = gen_random_uuid(), lease_expires_at = now() + interval '1 minute'
+			WHERE workflow_id = $1 AND kind = 'plan_change' RETURNING id, lease_token`, wfID).Scan(&jobID, &token); err != nil {
+			t.Fatal(err)
+		}
+		wrote := false
+		err := st.Guard(ctx, store.Job{ID: jobID, Token: token, WorkflowID: wfID}, func() error {
+			wrote = true
+			return nil
+		})
+		if !errors.Is(err, store.ErrInstallationPaused) || wrote {
+			t.Fatalf("Guard = %v, wrote=%t; want ErrInstallationPaused without write", err, wrote)
+		}
+		// Release the synthetic lease, then resume the installation and confirm t15 proceeds to a PR.
+		if _, err := db.Exec(`UPDATE jobs SET lease_token = NULL, lease_expires_at = NULL WHERE id = $1`, jobID); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.SetInstallationPaused(ctx, installID, false); err != nil {
+			t.Fatal(err)
+		}
+		drain()
+		if pr, ok := gh.pr("aier/t15"); !ok || !pr.AutoMerge || lifecycle("t15") != "active" {
+			t.Fatalf("PR found %t, lifecycle %q; want PR after installation resume", ok, lifecycle("t15"))
 		}
 	})
 }

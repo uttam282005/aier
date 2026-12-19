@@ -113,7 +113,7 @@ func (s Store) ReceiveSessionPrompted(ctx context.Context, connectionID, deliver
 	}
 	p := SessionParams{ConnectionID: connectionID, SessionID: e.SessionID, Stop: e.Signal == linear.Stop}
 	if p.Stop && workflowID != nil {
-		if jobID, err = control(ctx, tx, *workflowID, "pause"); err == nil {
+		if jobID, err = control(ctx, tx, *workflowID, "pause", e.SessionID); err == nil {
 			return jobID, tx.Commit()
 		}
 		if !errors.Is(err, ErrNotControllable) {
@@ -122,7 +122,7 @@ func (s Store) ReceiveSessionPrompted(ctx context.Context, connectionID, deliver
 		// Nothing is running; the answer says so.
 	} else if workflowID != nil {
 		// A reply to a stopped ticket with no change yet is the answer the plan waited for.
-		if _, err = control(ctx, tx, *workflowID, "replan"); err == nil {
+		if _, err = control(ctx, tx, *workflowID, "replan", e.SessionID); err == nil {
 			p.Replan = true
 		} else if !errors.Is(err, ErrNotControllable) {
 			return "", err
@@ -192,10 +192,18 @@ type Job struct {
 
 const claim = `UPDATE jobs SET lease_token = gen_random_uuid(),
 	lease_expires_at = now() + $2 * interval '1 millisecond', attempts = attempts + 1
-	WHERE id = (SELECT id FROM jobs
-		WHERE status = 'pending' AND ready_at <= now() AND (lease_expires_at IS NULL OR lease_expires_at < now())
-		  AND ($1::uuid IS NULL OR id = $1)
-		ORDER BY priority DESC, ready_at LIMIT 1 FOR UPDATE SKIP LOCKED)
+	WHERE id = (SELECT j.id FROM jobs j
+		WHERE j.status = 'pending' AND j.ready_at <= now() AND (j.lease_expires_at IS NULL OR j.lease_expires_at < now())
+		  AND ($1::uuid IS NULL OR j.id = $1)
+		  AND (j.kind NOT IN ('plan_change', 'run_attempt', 'publish_change', 'complete_change')
+			OR NOT EXISTS (
+			  SELECT 1 FROM workflows w
+			  JOIN resource_references r ON r.id = w.ticket_reference_id
+			  JOIN integration_connections c ON c.id = r.connection_id
+			  JOIN installations i ON i.id = c.installation_id
+			  WHERE w.id = j.workflow_id AND i.paused
+			))
+		ORDER BY j.priority DESC, j.ready_at LIMIT 1 FOR UPDATE OF j SKIP LOCKED)
 	RETURNING id, kind, lease_token, COALESCE(workflow_id::text, ''), attempts, params,
 		(extract(epoch FROM now() - created_at) * 1000)::bigint`
 
@@ -253,7 +261,7 @@ func (s Store) CompleteAssessment(ctx context.Context, job Job, p SessionParams,
 			return err
 		}
 		if lifecycle != "active" {
-			if _, err := control(ctx, tx, job.WorkflowID, "replan"); !errors.Is(err, ErrNotControllable) {
+			if _, err := control(ctx, tx, job.WorkflowID, "replan", p.SessionID); !errors.Is(err, ErrNotControllable) {
 				return err
 			}
 			return nil

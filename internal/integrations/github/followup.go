@@ -17,7 +17,7 @@ type FollowUpEvent struct {
 	ExternalID     string // deduplication key within (workflow, kind)
 	PRNumber       int    // 0 when GitHub omits pull_requests on a check_run
 	HeadSHA        string
-	CommentID      int64  // top-level REST comment ID for threaded replies (review_fix)
+	CommentID      int64 // top-level REST comment ID for threaded replies (review_fix)
 	Author         string
 	Path           string
 	Context        string // check failure output or review comment text
@@ -41,12 +41,12 @@ func parseCheckRunFailure(raw []byte) (f FollowUpEvent, ok bool, err error) {
 	var e struct {
 		Action   string `json:"action"`
 		CheckRun struct {
-			ID           int64  `json:"id"`
-			Name         string `json:"name"`
-			HeadSHA      string `json:"head_sha"`
-			Conclusion   string `json:"conclusion"`
-			DetailsURL   string `json:"details_url"`
-			Output       struct {
+			ID         int64  `json:"id"`
+			Name       string `json:"name"`
+			HeadSHA    string `json:"head_sha"`
+			Conclusion string `json:"conclusion"`
+			DetailsURL string `json:"details_url"`
+			Output     struct {
 				Title   string `json:"title"`
 				Summary string `json:"summary"`
 				Text    string `json:"text"`

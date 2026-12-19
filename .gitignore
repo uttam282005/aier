@@ -1,0 +1,14 @@
+# Secrets and local configuration
+.env
+.env.*
+.config/
+*.pem
+
+# Local notes
+dev-notes/
+
+# Build outputs and logs
+/aier
+/aier-runner
+/bin/
+*.log

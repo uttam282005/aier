@@ -1,0 +1,58 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: aier
+          POSTGRES_PASSWORD: aier_test_password
+          POSTGRES_DB: aier_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U aier -d aier_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    env:
+      AIER_TEST_DATABASE_URL: postgresql://aier:aier_test_password@localhost:5432/aier_test?sslmode=disable
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Check formatting
+        run: |
+          files=$(gofmt -l cmd internal migrations test)
+          if [ -n "$files" ]; then
+            echo "Unformatted files:"
+            echo "$files"
+            exit 1
+          fi
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Verify migrations are idempotent
+        run: |
+          go build -o /tmp/aier ./cmd/aier
+          AIER_DATABASE_URL="$AIER_TEST_DATABASE_URL" /tmp/aier migrate
+          AIER_DATABASE_URL="$AIER_TEST_DATABASE_URL" /tmp/aier migrate
+
+      - name: Test (race detector + PostgreSQL integration)
+        run: go test -race -count=1 ./...

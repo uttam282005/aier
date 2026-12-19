@@ -1,71 +1,121 @@
-# AI engineer
+# aier
 
-AI engineer is a Go service under development for taking delegated Linear tickets through verified GitHub merges. Phase 1 is complete: it receives Linear Agent Session webhooks, records each delivery with its workflow and jobs in PostgreSQL, acknowledges the session within Linear's ten-second window, and checks that the issue is delegated to the app in an allowed project. Mentions and other projects get a reply. Follow-up messages are recorded against their workflow and get a fixed reply until the coding agent can answer them.
+[![CI](https://github.com/uttam282005/aier/actions/workflows/ci.yml/badge.svg)](https://github.com/uttam282005/aier/actions/workflows/ci.yml)
+![Go 1.22+](https://img.shields.io/badge/Go-1.22%2B-00ADD8?logo=go&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-13%2B-4169E1?logo=postgresql&logoColor=white)
 
-Phase 2's main path works end to end: Codex first plans a delegated issue against the code and posts the intended behavior and acceptance criteria, or asks a question, proposes a smaller scope, or hands the issue back when it needs another repository or is an incident. A reply to a question starts a new plan. Then the issue moves to started, Codex makes the change in a container, the service opens a PR as the GitHub App with auto-merge pinned to the verified commit, and after GitHub confirms the merge it posts the evidence and moves the issue to Done. A ticket can be paused, resumed, or cancelled. An installation-wide pause is still to come. See the [implementation plan](IMPLEMENTATION_PLAN.md) and [system design](SYSTEM_DESIGN.md).
+A durable Go service that takes delegated **Linear** tickets through planning, isolated coding attempts, CI and review follow-up, and verified **GitHub** merges.
 
-## Build and run the fixture tests
+## How it works
 
-From the repository root, use Go 1.22 or newer.
+```mermaid
+flowchart LR
+    L["Linear ticket delegated"] --> A["Acknowledge & assess"]
+    A --> P["Plan against code"]
+    P -- "clarify / too large" --> Q["Reply & wait for answer"]
+    Q -- "user reply" --> P
+    P -- "redirect / incident" --> R["Hand back to team"]
+    P -- "proceed" --> C["Codex edits in container"]
+    C --> PR["Open PR + pin auto-merge"]
+    PR -- "CI failure / review comment" --> F["Bounded follow-up on same PR"]
+    F --> PR
+    PR -- "merged" --> D["Post evidence & mark Done"]
+```
+
+- **Durable intake:** Verifies Linear/GitHub signatures, deduplicates deliveries in PostgreSQL, acknowledges Linear sessions within 10 seconds, and uses leased jobs (`FOR UPDATE SKIP LOCKED`) with retries and crash recovery.
+- **Plan before coding:** Codex reads the codebase first and posts intended behavior and acceptance criteria, asks clarifying questions, proposes a smaller scope, or hands back multi-repo/incident tickets.
+- **Isolated execution:** Coding runs in a Docker container with only the checkout and model credential — GitHub App tokens and database credentials never enter the container.
+- **Safe merging:** Commits are deterministic and pushed non-force. GitHub auto-merge is pinned to the verified head SHA (`expectedHeadOid`), so an outside push never merges on stale checks.
+- **CI & review loop:** Failed checks (`check_run`) and non-bot inline review comments (`pull_request_review_comment`) schedule bounded follow-up fixes (up to 3) with persisted handoffs. Routine comments reply and resolve the thread; sign-off questions and escalations leave the thread open. Edits to privileged CI/build files stop for maintainer review before publishing.
+- **Pause, resume, and cancel:** Control individual tickets (via CLI or Linear's Stop button) or an entire installation. Pausing clears the lease, disables auto-merge on open PRs, and cancels any running coding container promptly.
+
+## Status
+
+| Phase | Scope | Status |
+| --- | --- | --- |
+| 0 | Agent feasibility on ~20 historical tickets | Informal (live pilot runs completed) |
+| 1 | Go bootstrap & durable Linear intake | Complete |
+| 2 | Plan → isolated PR → auto-merge → Done, pause/resume/cancel, installation pause | Complete (verified live) |
+| 3 | CI & review follow-up loop, stale-head safety, budgets, privileged-config gate | Complete (verified live) |
+| 4 | Linear commands, actor auth, suspension IDs, consequential-change approvals | Planned |
+| 5 | Deployable pilot, OAuth refresh, observability, egress isolation | Planned |
+| 6 | Twenty-ticket pilot evaluation | Planned |
+
+## Quickstart
+
+### Build and test
+
+Requires Go 1.22+. The default suite needs no external accounts; PostgreSQL integration tests run when `AIER_TEST_DATABASE_URL` is set.
 
 ```sh
 go build -o /tmp/aier ./cmd/aier
 /tmp/aier --help
-go test ./...
+go test -race ./...
 ```
 
-The default suite needs no external accounts. PostgreSQL integration tests run when `AIER_TEST_DATABASE_URL` is set and are skipped otherwise.
-
-## Run the service
+### Run the service
 
 ```sh
-docker build -t aier-runner:dev deploy/runner    # the container coding attempts run in
+docker build -t aier-runner:dev deploy/runner
 
-export AIER_DATABASE_URL=postgresql://...       # migrated database
-export AIER_LINEAR_WEBHOOK_SECRET=...           # the Linear webhook's signing secret
-export AIER_LINEAR_TOKEN=...                    # OAuth access token issued with actor=app
-export AIER_GITHUB_APP_ID=...                   # GitHub App ID
-export AIER_GITHUB_INSTALLATION_ID=...          # the App's installation on the pilot repository
-export AIER_GITHUB_PRIVATE_KEY_FILE=...         # path to the App's .pem key
-export AIER_GITHUB_REPOSITORY=owner/name        # the pilot repository
-export AIER_GITHUB_WEBHOOK_SECRET=...           # the App's webhook secret
-aier migrate
-aier serve                                       # listens on AIER_LISTEN_ADDR, default :8080
-aier worker                                      # in a second process: runs attempts, retries and recovers jobs
+aier migrate   # apply embedded, checksummed SQL migrations
+aier serve     # HTTP webhook receiver (default :8080; /healthz, /readyz)
+aier worker    # background job processor and container runner
 ```
 
-The worker runs Codex in `AIER_RUNNER_IMAGE` (default `aier-runner:dev`) with a copy of `AIER_CODEX_AUTH_FILE` (default `~/.codex/auth.json`). The container gets the checkout and that credential only; the GitHub token never enters it. Give the GitHub App contents and pull requests write access, checks, statuses and actions read access, and no workflows or administration access. The pilot repository needs auto-merge enabled and a required CI check on its default branch.
+### CLI commands
 
-Point the Linear webhook at `POST /webhooks/linear` and the GitHub App webhook at `POST /webhooks/github`. `GET /healthz` reports the process and `GET /readyz` the database. Deliveries are accepted only from a configured Linear workspace. Until there is setup tooling, add one with SQL:
+| Command | Description |
+| --- | --- |
+| `aier migrate` | Apply database migrations (`AIER_DATABASE_URL` only). Safe to rerun or run concurrently. |
+| `aier serve` | Receive webhooks on `POST /webhooks/linear` and `POST /webhooks/github`. |
+| `aier worker` | Run due and recovered jobs, including planning, coding, and follow-up attempts. |
+| `aier pause <issue>` | Pause a ticket, cancel any running container, disable PR auto-merge, and report in Linear. |
+| `aier resume <issue>` | Resume a paused ticket, re-check the PR head, and re-enable auto-merge. |
+| `aier cancel <issue>` | Stop a ticket permanently (leaves the PR open). |
+| `aier pause-all [id]` | Pause an entire installation without changing individual tickets (`AIER_DATABASE_URL` only). |
+| `aier resume-all [id]` | Resume a paused installation (`AIER_DATABASE_URL` only). |
+
+`<issue>` accepts a Linear identifier (e.g. `ENG-12`) or issue UUID.
+
+### Environment variables
+
+| Variable | Required for | Default | Notes |
+| --- | --- | --- | --- |
+| `AIER_DATABASE_URL` | All commands | — | PostgreSQL connection URL |
+| `AIER_LISTEN_ADDR` | `serve` | `:8080` | HTTP listen address |
+| `AIER_LINEAR_TOKEN` | `serve`, `worker`, ticket control | — | OAuth access token issued with `actor=app` |
+| `AIER_LINEAR_WEBHOOK_SECRET` | `serve` | — | Linear webhook signing secret |
+| `AIER_GITHUB_APP_ID` | `serve`, `worker`, ticket control | — | GitHub App ID |
+| `AIER_GITHUB_INSTALLATION_ID` | `serve`, `worker`, ticket control | — | App installation ID |
+| `AIER_GITHUB_PRIVATE_KEY_FILE` | `serve`, `worker`, ticket control | — | Path to App `.pem` private key |
+| `AIER_GITHUB_REPOSITORY` | `serve`, `worker`, ticket control | — | Pilot repo (`owner/name`) |
+| `AIER_GITHUB_WEBHOOK_SECRET` | `serve` | — | GitHub App webhook secret |
+| `AIER_RUNNER_IMAGE` | `worker` | `aier-runner:dev` | Container image for coding attempts |
+| `AIER_CODEX_AUTH_FILE` | `worker` | `~/.codex/auth.json` | Copied per attempt into the container |
+
+### Provider setup
+
+- **GitHub App permissions:** `contents: write`, `pull_requests: write`, `checks: read`, `statuses: read`, `actions: read`, `metadata: read`. Do **not** grant `workflows` or `administration`.
+- **GitHub App webhook events:** `pull_request`, `check_run`, `pull_request_review_comment` → `POST /webhooks/github`.
+- **Pilot repository:** enable auto-merge and require CI on the default branch. Ensure PR CI runs with limited credentials (no secrets or write permissions; explicit `permissions: contents: read` recommended).
+- **Linear webhook:** `POST /webhooks/linear` (Agent Session events). Only issues delegated to the app inside an allowed project are accepted.
+
+Until setup tooling exists, register the workspace and installation in SQL:
 
 ```sql
 WITH i AS (INSERT INTO installations DEFAULT VALUES RETURNING id)
-INSERT INTO integration_connections (installation_id, provider, role, external_account_id)
-SELECT id, 'linear', 'tracker', '<Linear organization ID>' FROM i;
-
-UPDATE integration_connections SET allowed_project_ids = '{<Linear project ID>}'
-WHERE provider = 'linear' AND external_account_id = '<Linear organization ID>';
+INSERT INTO integration_connections (installation_id, provider, role, external_account_id, allowed_project_ids)
+SELECT id, 'linear', 'tracker', '<Linear organization ID>', '{<Linear project ID>}' FROM i;
 
 INSERT INTO integration_connections (installation_id, provider, role, external_account_id)
 SELECT installation_id, 'github', 'code_host', '<GitHub App installation ID>'
 FROM integration_connections WHERE provider = 'linear';
 ```
 
-The agent works only on issues delegated to it in an allowed project. An empty list allows none.
+## Verify with a disposable PostgreSQL cluster
 
-### Pause, resume, or cancel a ticket
-
-```sh
-aier pause ENG-12     # stops its work, turns off auto-merge on its PR, and says so in Linear
-aier resume ENG-12    # continues from the existing change; re-checks the PR head before turning auto-merge back on
-aier cancel ENG-12    # stops it for good; the PR stays open
-```
-
-Clicking Stop in the issue's agent session in Linear pauses it too. These commands need the same environment as `serve`. A PR that merged before the pause is reported, not undone. A coding attempt that is already running finishes, and its result is discarded.
-
-## Verify migrations on a disposable PostgreSQL database
-
-On Linux or macOS, install PostgreSQL 13 or newer with its command-line tools. Run these commands as your normal user in one shell. They create a private temporary directory and start a separate database cluster listening only on a Unix socket in that directory.
+Requires PostgreSQL 13+ CLI tools on Linux or macOS:
 
 ```sh
 aier_pg_dir=$(mktemp -d /tmp/aier-pg.XXXXXXXX)
@@ -77,25 +127,24 @@ createdb -h "$aier_pg_dir" aier_test
 export AIER_TEST_DATABASE_URL="postgresql:///aier_test?host=$aier_pg_dir&sslmode=disable"
 AIER_DATABASE_URL="$AIER_TEST_DATABASE_URL" /tmp/aier migrate
 AIER_DATABASE_URL="$AIER_TEST_DATABASE_URL" /tmp/aier migrate
-go test -count=1 -v ./test/integration
+go test -race -count=1 -v ./test/integration
 ```
 
-The CLI reads `AIER_DATABASE_URL`. The tests read only `AIER_TEST_DATABASE_URL` to select their database. To use an existing disposable database, set the test URL to its PostgreSQL connection URL and use a role that can create schemas. Each integration test run creates its own schema and removes it afterward.
-
-The migrator applies embedded, zero-padded SQL files in filename order. It records the filename and checksum in `schema_migrations`. Concurrent migrators serialize, and the transaction commits schema changes and ledger entries together. Add a new numbered file for subsequent changes. The initial schema allows the same external issue ID on different connections and enforces uniqueness within each connection and resource kind.
-
-### Reset or stop the local test cluster
-
-To reset the disposable database created above, use its private socket and recreate just `aier_test`. Then rerun the migration commands.
-
-```sh
-dropdb -h "$aier_pg_dir" aier_test
-createdb -h "$aier_pg_dir" aier_test
-```
-
-When finished, stop the cluster before removing its temporary directory.
+Stop and clean up when done:
 
 ```sh
 pg_ctl -D "$aier_pg_dir/data" -m fast -w stop
+rm -rf "$aier_pg_dir"
 unset AIER_TEST_DATABASE_URL
 ```
+
+Each integration test creates and drops its own schema. Embedded SQL migrations are serialized by a PostgreSQL advisory lock and checksummed in `schema_migrations`.
+
+## Documentation
+
+- [Implementation plan](IMPLEMENTATION_PLAN.md)
+- [System design](SYSTEM_DESIGN.md)
+- [Product decisions](PRODUCT_DECISIONS.md)
+- [Repository layout](REPO_LAYOUT.md)
+- [Domain language](CONTEXT.md)
+- [Architecture diagrams](docs/diagrams/)

@@ -110,6 +110,11 @@ func (s Store) CompleteFollowUpAttempt(ctx context.Context, job Job, p SessionPa
 		if _, err := tx.ExecContext(ctx, `UPDATE changes SET attempt_id = $2 WHERE workflow_id = $1`, job.WorkflowID, attemptID); err != nil {
 			return fmt.Errorf("point change to follow-up attempt: %w", err)
 		}
+		if _, err := tx.ExecContext(ctx, `UPDATE jobs SET status = 'done', result = 'superseded',
+			lease_token = NULL, lease_expires_at = NULL
+			WHERE workflow_id = $1 AND kind = 'watch_pull_request' AND status = 'pending'`, job.WorkflowID); err != nil {
+			return fmt.Errorf("supersede old PR watchers: %w", err)
+		}
 		if p.TriggerID != "" {
 			if _, err := tx.ExecContext(ctx, `UPDATE followup_events SET action = $2, reply_body = $3 WHERE id = $1`,
 				p.TriggerID, action, replyBody); err != nil {

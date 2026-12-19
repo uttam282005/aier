@@ -184,7 +184,14 @@ func (a *Intake) publish(ctx context.Context, job store.Job, p store.SessionPara
 		return err
 	}
 	// The commit time is the attempt's, so this is the same SHA on every retry.
-	head, err := a.GitHub.Commit(ctx, dir, c.Patch, issue.Identifier+": "+issue.Title, c.AttemptAt)
+	commitMsg := issue.Identifier + ": " + issue.Title
+	switch c.AttemptKind {
+	case "ci_fix":
+		commitMsg = issue.Identifier + ": Fix CI failure"
+	case "review_fix":
+		commitMsg = issue.Identifier + ": Address review comment"
+	}
+	head, err := a.GitHub.Commit(ctx, dir, c.Patch, commitMsg, c.AttemptAt)
 	if err != nil {
 		return err
 	}
@@ -257,6 +264,20 @@ func (a *Intake) publish(ctx context.Context, job store.Job, p store.SessionPara
 	}
 	// A resumed ticket's PR may have merged or closed meanwhile; watching reports it.
 	if pr.State == "open" && (!pr.AutoMerge || pushed) {
+		if pushed {
+			// Wait briefly (outside Guard) for GitHub to index the new head before pinning auto-merge.
+			for range 5 {
+				cur, err := a.GitHub.GetPullRequest(ctx, c.Repository, pr.Number)
+				if err == nil && cur.HeadSHA == head {
+					break
+				}
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(time.Second):
+				}
+			}
+		}
 		if err := a.Store.Guard(ctx, job, func() error {
 			err := a.GitHub.EnableAutoMerge(ctx, pr.NodeID, head)
 			if errors.Is(err, github.ErrNothingToWaitFor) {

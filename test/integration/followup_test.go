@@ -116,6 +116,13 @@ func TestFollowUpLoop(t *testing.T) {
 		if count != 1 {
 			t.Fatalf("ci_fix attempts = %d; want 1", count)
 		}
+		var pendingWatchers int
+		db.QueryRow(`SELECT count(*) FROM jobs j JOIN workflows w ON w.id = j.workflow_id
+			JOIN resource_references r ON r.id = w.ticket_reference_id
+			WHERE r.external_id = 'f1' AND j.kind = 'watch_pull_request' AND j.status = 'pending'`).Scan(&pendingWatchers)
+		if pendingWatchers != 1 {
+			t.Fatalf("pending watch_pull_request jobs = %d; want 1 (older watcher superseded)", pendingWatchers)
+		}
 	})
 
 	t.Run("routine review comment replies and resolves thread, sign-off stays open", func(t *testing.T) {

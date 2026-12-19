@@ -63,7 +63,7 @@ func GitHub(
 				http.Error(w, "unavailable", http.StatusServiceUnavailable)
 				return
 			}
-			log.Info("recorded follow-up event", "kind", fu.Kind, "repository", fu.Repository, "pr", fu.PRNumber)
+			log.Info("received follow-up event", "kind", fu.Kind, "repository", fu.Repository, "pr", fu.PRNumber)
 			return
 		}
 		if event != "pull_request" {

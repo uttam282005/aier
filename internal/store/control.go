@@ -20,6 +20,8 @@ var controls = map[string]struct {
 	"pause":  {[]string{"active"}, "paused"},
 	"resume": {[]string{"paused"}, "active"},
 	"cancel": {[]string{"active", "paused", "suspended"}, "cancelled"},
+	// replan restarts a stopped ticket that has no change yet, after a reply or a new delegation.
+	"replan": {[]string{"suspended", "redirected"}, "active"},
 }
 
 // Control pauses, resumes, or cancels the workflow of a Linear issue. It
@@ -49,14 +51,16 @@ func (s Store) Control(ctx context.Context, issueID, action string) (jobID strin
 // control advances the workflow's control version and invalidates its
 // pending and running work, so no older job can finish or write. The row lock
 // it takes waits for a write already inside Guard. A pause or cancel schedules
-// its report; a resume schedules the next step from what already exists.
+// its report; a resume or replan schedules the next step from what already exists.
 func control(ctx context.Context, tx *sql.Tx, workflowID, action string) (jobID string, err error) {
 	c, ok := controls[action]
 	if !ok {
 		return "", fmt.Errorf("unknown control action %q", action)
 	}
 	res, err := tx.ExecContext(ctx, `UPDATE workflows SET lifecycle = $2, control_version = control_version + 1,
-		updated_at = now() WHERE id = $1 AND lifecycle = ANY ($3)`, workflowID, c.to, pq.Array(c.from))
+		updated_at = now() WHERE id = $1 AND lifecycle = ANY ($3)
+		  AND NOT ($4 AND EXISTS (SELECT 1 FROM changes WHERE workflow_id = $1))`,
+		workflowID, c.to, pq.Array(c.from), action == "replan")
 	if err != nil {
 		return "", err
 	}
@@ -65,20 +69,20 @@ func control(ctx context.Context, tx *sql.Tx, workflowID, action string) (jobID 
 		if err := tx.QueryRowContext(ctx, `SELECT lifecycle FROM workflows WHERE id = $1`, workflowID).Scan(&lifecycle); err != nil {
 			return "", err
 		}
-		return "", fmt.Errorf("%w: it is %s", ErrNotControllable, lifecycle)
+		return "", fmt.Errorf("%w: it is %s or already has a change", ErrNotControllable, lifecycle)
 	}
 	// Clearing the lease makes a running job's next store call fail with ErrLeaseLost.
 	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET status = 'done', result = 'superseded',
 		lease_token = NULL, lease_expires_at = NULL
 		WHERE workflow_id = $1 AND status = 'pending'
-		  AND kind IN ('run_attempt', 'publish_change', 'watch_pull_request', 'complete_change', 'pause_change')`, workflowID); err != nil {
+		  AND kind IN ('plan_change', 'run_attempt', 'publish_change', 'watch_pull_request', 'complete_change', 'pause_change')`, workflowID); err != nil {
 		return "", err
 	}
 	p, err := sessionParams(ctx, tx, workflowID)
 	if err != nil {
 		return "", err
 	}
-	if action != "resume" {
+	if action == "pause" || action == "cancel" {
 		return schedule(ctx, tx, &workflowID, action+"_change", action+"_change:"+workflowID, p, 40, 0)
 	}
 	var attempted bool
@@ -88,7 +92,7 @@ func control(ctx context.Context, tx *sql.Tx, workflowID, action string) (jobID 
 	if attempted { // publishing re-checks the head and turns auto-merge back on
 		_, err = schedule(ctx, tx, &workflowID, "publish_change", "publish_change:"+workflowID, p, 20, 0)
 	} else {
-		_, err = schedule(ctx, tx, &workflowID, "run_attempt", "run_attempt:"+workflowID, p, 10, 0)
+		_, err = schedule(ctx, tx, &workflowID, "plan_change", "plan_change:"+workflowID, p, 10, 0)
 	}
 	return "", err
 }

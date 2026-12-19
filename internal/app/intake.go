@@ -36,10 +36,20 @@ type Linear interface {
 const (
 	notDelegatedReply = "I was mentioned but not delegated. Delegate this issue to me when you want me to work on it."
 	projectReply      = "This issue's project isn't connected to me, so I can't work on it."
-	// shortcut: a fixed answer so Linear stops showing "Starting agent…"; Phase 2's agent replaces it.
-	followUpReply = "Got your message. I can't act on follow-ups yet, so delegate the issue to me again to start a new session."
-	stopReply     = "Nothing is running on this issue, so there is nothing to stop."
+	followUpReply     = "Got your message. I act on replies only when I'm waiting for an answer, so this changes nothing. Use Stop to pause work in progress."
+	stopReply         = "Nothing is running on this issue, so there is nothing to stop."
+	replanThought     = "Got your reply. Planning again with it."
 )
+
+// delegationReplies answer a new delegation of an issue whose workflow does not restart.
+var delegationReplies = map[string]string{
+	"active":     "I'm already working on this issue. Updates go to the newest session.",
+	"paused":     "This issue is paused. An operator can resume it with `aier resume`.",
+	"completed":  "This issue is already done.",
+	"cancelled":  "This issue was cancelled, so I won't work on it again.",
+	"suspended":  "I already made a change for this issue and stopped; see my earlier replies. I make one pull request per issue.",
+	"redirected": "I already made a change for this issue and handed it back; see my earlier replies. I make one pull request per issue.",
+}
 
 type Intake struct {
 	Store store.Store
@@ -156,6 +166,8 @@ func (a *Intake) run(ctx context.Context, job store.Job) error {
 		return a.assess(ctx, job, p)
 	case "answer_prompt":
 		return a.answer(ctx, job, p)
+	case "plan_change":
+		return a.plan(ctx, job, p)
 	case "run_attempt":
 		return a.attempt(ctx, job, p)
 	case "publish_change":
@@ -212,6 +224,10 @@ func (a *Intake) assess(ctx context.Context, job store.Job, p store.SessionParam
 		return err
 	} else if !allowed {
 		eligibility, reply = "project_not_allowed", projectReply
+	} else if lifecycle, changed, err := a.Store.WorkflowState(ctx, job.WorkflowID); err != nil {
+		return err
+	} else if restarts := lifecycle == "intake" || ((lifecycle == "suspended" || lifecycle == "redirected") && !changed); !restarts {
+		reply = delegationReplies[lifecycle]
 	}
 	if reply != "" {
 		if err := a.Linear.Respond(ctx, p.SessionID, reply); err != nil {
@@ -228,11 +244,14 @@ func (a *Intake) answer(ctx context.Context, job store.Job, p store.SessionParam
 	if job.Age > staleAfter {
 		a.Log.Warn("skipped stale answer", "job", job.ID, "age", job.Age)
 	} else {
-		reply := followUpReply
-		if p.Stop {
+		post, reply := a.Linear.Respond, followUpReply
+		switch {
+		case p.Stop:
 			reply = stopReply
+		case p.Replan: // a thought, so the session stays active while the plan runs
+			post, reply = a.Linear.Think, replanThought
 		}
-		if err := a.Linear.Respond(ctx, p.SessionID, reply); err != nil {
+		if err := post(ctx, p.SessionID, reply); err != nil {
 			return err
 		}
 	}

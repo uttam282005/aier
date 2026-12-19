@@ -44,3 +44,20 @@ func TestDiffIncludesNewFiles(t *testing.T) {
 		t.Fatalf("patch missing the edit or the new file: %v\n%s", err, patch)
 	}
 }
+
+func TestParsePlan(t *testing.T) {
+	p, err := parsePlan(`{"decision":"proceed","intended_behavior":"Says hello","acceptance_criteria":["GET /hello returns hello"],"message":""}`)
+	if err != nil || p.Decision != "proceed" || len(p.AcceptanceCriteria) != 1 {
+		t.Fatalf("proceed plan = %+v, %v", p, err)
+	}
+	for _, bad := range []string{
+		`not json`,
+		`{"decision":"ship it","intended_behavior":"x","acceptance_criteria":[],"message":""}`,
+		`{"decision":"proceed","intended_behavior":"","acceptance_criteria":[],"message":""}`,
+		`{"decision":"clarify","intended_behavior":"","acceptance_criteria":[],"message":""}`,
+	} {
+		if _, err := parsePlan(bad); err == nil {
+			t.Errorf("parsePlan(%s) accepted", bad)
+		}
+	}
+}

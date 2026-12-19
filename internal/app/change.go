@@ -18,6 +18,7 @@ import (
 // shortcut: the worker runs one job at a time, so an attempt delays other
 // worker jobs; acknowledgements and answers still run at once in serve.
 var longJobs = map[string]time.Duration{
+	"plan_change":    10 * time.Minute,
 	"run_attempt":    25 * time.Minute,
 	"publish_change": 3 * time.Minute,
 }
@@ -41,15 +42,70 @@ type CodeHost interface {
 	Merge(ctx context.Context, repo string, number int, headSHA string) error
 }
 
-// Agent runs a coding attempt on a checkout.
+// Agent plans and makes a change on a checkout.
 type Agent interface {
+	Plan(ctx context.Context, dir, prompt string) (runner.Plan, error)
 	Run(ctx context.Context, dir, prompt string) (runner.Result, error)
+}
+
+// plan has the agent assess the ticket against the code before any change,
+// then posts the intended behavior and acceptance criteria, a question, a
+// smaller scope, or the reason to hand the ticket back.
+func (a *Intake) plan(ctx context.Context, job store.Job, p store.SessionParams) error {
+	issue, err := a.Linear.ReadIssue(ctx, p.IssueID)
+	if err != nil {
+		return err
+	}
+	conversation, err := a.Store.Conversation(ctx, job.WorkflowID)
+	if err != nil {
+		return err
+	}
+	// shortcut: a retried plan posts this progress note again.
+	if err := a.Linear.Think(ctx, p.SessionID, "Reading "+issue.Identifier+" and the code to plan the change."); err != nil {
+		return err
+	}
+	dir, err := os.MkdirTemp("", "aier-plan-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	if _, err := a.GitHub.Checkout(ctx, a.Repository, dir, "HEAD"); err != nil {
+		return err
+	}
+	plan, err := a.Agent.Plan(ctx, dir, runner.PlanPrompt(issue.Identifier, issue.Title, issue.Description, conversation))
+	if err != nil {
+		if job.Attempts < maxAgentRuns {
+			return err
+		}
+		return a.stop(ctx, job, p, "agent_failed", "The coding agent failed twice while planning, so I stopped. Last error: "+err.Error())
+	}
+	post, reply := a.Linear.Respond, plan.Message
+	switch plan.Decision {
+	case "proceed": // a thought, so the session stays active while the change is made
+		post, reply = a.Linear.Think, planText(plan)
+	case "clarify", "too_large":
+		reply += "\n\nReply here and I will plan again with your answer."
+	}
+	// shortcut: a lost response can repeat the post on retry; it is rare and harmless.
+	if err := post(ctx, p.SessionID, reply); err != nil {
+		return err
+	}
+	return a.Store.CompletePlan(ctx, job, p, plan)
+}
+
+func planText(p runner.Plan) string {
+	return "Plan\n\n**Intended behavior:** " + p.IntendedBehavior +
+		"\n\n**Acceptance criteria:**\n- " + strings.Join(p.AcceptanceCriteria, "\n- ")
 }
 
 // attempt runs the agent on a fresh checkout of the default branch and keeps
 // its patch. The checkout never holds a GitHub credential.
 func (a *Intake) attempt(ctx context.Context, job store.Job, p store.SessionParams) error {
 	issue, err := a.Linear.ReadIssue(ctx, p.IssueID)
+	if err != nil {
+		return err
+	}
+	scope, err := a.Store.AcceptedScope(ctx, job.WorkflowID)
 	if err != nil {
 		return err
 	}
@@ -69,7 +125,7 @@ func (a *Intake) attempt(ctx context.Context, job store.Job, p store.SessionPara
 	if err != nil {
 		return err
 	}
-	res, err := a.Agent.Run(ctx, dir, runner.Prompt(issue.Identifier, issue.Title, issue.Description))
+	res, err := a.Agent.Run(ctx, dir, runner.Prompt(issue.Identifier, issue.Title, issue.Description, scope))
 	if err != nil {
 		if job.Attempts < maxAgentRuns {
 			return err
@@ -108,6 +164,10 @@ func (a *Intake) publish(ctx context.Context, job store.Job, p store.SessionPara
 	if err != nil {
 		return err
 	}
+	scope, err := a.Store.AcceptedScope(ctx, job.WorkflowID)
+	if err != nil {
+		return err
+	}
 	dir, err := os.MkdirTemp("", "aier-publish-")
 	if err != nil {
 		return err
@@ -140,7 +200,7 @@ func (a *Intake) publish(ctx context.Context, job store.Job, p store.SessionPara
 		}
 		if pr, err = a.GitHub.CreatePullRequest(ctx, c.Repository, github.NewPullRequest{
 			Title: issue.Identifier + ": " + issue.Title,
-			Body:  c.Summary + "\n\n---\nLinear: " + issue.URL + "\nOpened by aier. GitHub merges it once the required checks pass.",
+			Body:  c.Summary + "\n\n" + planText(scope) + "\n\n---\nLinear: " + issue.URL + "\nOpened by aier. GitHub merges it once the required checks pass.",
 			Head:  c.Branch, Base: base,
 		}); err != nil {
 			return err

@@ -136,8 +136,8 @@ func TestLinearIntake(t *testing.T) {
 		"issue-1":       delegated,
 		"issue-mention": {AppID: "app", ProjectID: "p1"},
 	})
-	// Intake tests stop at the coding attempt: the agent fails, so attempts wait for a retry.
-	intake := &app.Intake{Store: st, Linear: fake, GitHub: newFakeGitHub(), Agent: fakeAgent{err: errors.New("no agent in intake tests")},
+	// Intake tests stop at planning: the agent fails, so plans wait for a retry.
+	intake := &app.Intake{Store: st, Linear: fake, GitHub: newFakeGitHub(), Agent: &fakeAgent{err: errors.New("no agent in intake tests")},
 		Repository: "o/r", Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	count := func(query string, args ...any) (n int) {
 		t.Helper()

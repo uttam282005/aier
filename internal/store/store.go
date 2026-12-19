@@ -46,7 +46,8 @@ type SessionParams struct {
 	ConnectionID string `json:"connection_id"`
 	SessionID    string `json:"session_id"`
 	IssueID      string `json:"issue_id"`
-	Stop         bool   `json:"stop,omitempty"` // the follow-up was Linear's stop request
+	Stop         bool   `json:"stop,omitempty"`   // the follow-up was Linear's stop request
+	Replan       bool   `json:"replan,omitempty"` // the follow-up restarted planning
 }
 
 // ReceiveSessionCreated records a delivery, the issue's workflow, the
@@ -119,6 +120,13 @@ func (s Store) ReceiveSessionPrompted(ctx context.Context, connectionID, deliver
 			return "", err
 		}
 		// Nothing is running; the answer says so.
+	} else if workflowID != nil {
+		// A reply to a stopped ticket with no change yet is the answer the plan waited for.
+		if _, err = control(ctx, tx, *workflowID, "replan"); err == nil {
+			p.Replan = true
+		} else if !errors.Is(err, ErrNotControllable) {
+			return "", err
+		}
 	}
 	// One reply per message, so the key names the delivery rather than the session.
 	if jobID, err = schedule(ctx, tx, workflowID, "answer_prompt", "answer_prompt:"+connectionID+":"+deliveryID, p, 100, 0); err != nil {
@@ -232,19 +240,25 @@ func (s Store) CompleteAnswer(ctx context.Context, job Job) error {
 }
 
 // CompleteAssessment completes an assess_session job and records intake's
-// decision. A delegated ticket becomes active and gets its coding attempt,
-// one per workflow however many sessions it has. A paused, cancelled, or
-// finished workflow gets none.
+// decision. A delegated ticket becomes active and gets its plan, one per
+// workflow however many sessions it has. A stopped ticket with no change
+// plans again; any other workflow is left as it is.
 func (s Store) CompleteAssessment(ctx context.Context, job Job, p SessionParams, eligibility string) error {
 	return s.complete(ctx, job, eligibility, func(tx *sql.Tx) error {
 		var lifecycle string
 		err := tx.QueryRowContext(ctx, `UPDATE workflows SET eligibility = $2,
 			lifecycle = CASE WHEN $2 = 'delegated' AND lifecycle = 'intake' THEN 'active' ELSE lifecycle END,
 			updated_at = now() WHERE id = $1 RETURNING lifecycle`, job.WorkflowID, eligibility).Scan(&lifecycle)
-		if err != nil || eligibility != "delegated" || lifecycle != "active" {
+		if err != nil || eligibility != "delegated" {
 			return err
 		}
-		_, err = schedule(ctx, tx, &job.WorkflowID, "run_attempt", "run_attempt:"+job.WorkflowID, p, 10, 0)
+		if lifecycle != "active" {
+			if _, err := control(ctx, tx, job.WorkflowID, "replan"); !errors.Is(err, ErrNotControllable) {
+				return err
+			}
+			return nil
+		}
+		_, err = schedule(ctx, tx, &job.WorkflowID, "plan_change", "plan_change:"+job.WorkflowID, p, 10, 0)
 		return err
 	})
 }

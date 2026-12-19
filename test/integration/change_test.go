@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -22,11 +23,18 @@ import (
 )
 
 type fakeAgent struct {
-	result runner.Result
-	err    error
+	plan       runner.Plan
+	result     runner.Result
+	err        error
+	planPrompt string // the latest plan prompt
 }
 
-func (a fakeAgent) Run(context.Context, string, string) (runner.Result, error) {
+func (a *fakeAgent) Plan(_ context.Context, _, prompt string) (runner.Plan, error) {
+	a.planPrompt = prompt
+	return a.plan, a.err
+}
+
+func (a *fakeAgent) Run(context.Context, string, string) (runner.Result, error) {
 	return a.result, a.err
 }
 
@@ -40,6 +48,7 @@ type fakeGitHub struct {
 	pushes             int
 	loseCreateResponse bool
 	onCreate           func() // runs after the PR exists, as if something happened meanwhile
+	lastBody           string
 }
 
 func newFakeGitHub() *fakeGitHub {
@@ -95,6 +104,7 @@ func (g *fakeGitHub) CreatePullRequest(_ context.Context, _ string, n github.New
 	pr := &github.PullRequest{Number: number, NodeID: fmt.Sprint("PR_", number), URL: "https://github.com/o/r/pull/" + n.Head,
 		State: "open", HeadSHA: g.branches[n.Head]}
 	g.prs[number] = pr
+	g.lastBody = n.Body
 	if g.onCreate != nil {
 		hook := g.onCreate
 		g.onCreate = nil
@@ -183,10 +193,10 @@ func TestTicketToMerge(t *testing.T) {
 	delegated := linear.Delegation{AppID: "app", DelegateID: "app", ProjectID: "p1"}
 	lin := newFakeLinear(map[string]linear.Delegation{})
 	gh := newFakeGitHub()
-	agent := &fakeAgent{result: runner.Result{Patch: "diff --git a/x b/x\n", Summary: "Changed x."}}
+	proceed := runner.Plan{Decision: "proceed", IntendedBehavior: "x changes", AcceptanceCriteria: []string{"x is changed"}}
+	agent := &fakeAgent{plan: proceed, result: runner.Result{Patch: "diff --git a/x b/x\n", Summary: "Changed x."}}
 	intake := &app.Intake{Store: st, Linear: lin, GitHub: gh, Agent: agent, Repository: "o/r",
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
-	intake.Agent = agentFunc(func() (runner.Result, error) { return agent.result, agent.err })
 
 	drain := func() {
 		intake.Wait()
@@ -394,8 +404,60 @@ func TestTicketToMerge(t *testing.T) {
 			t.Fatalf("lifecycle %q, reply %q; want no PR, suspended, the agent's explanation", lifecycle("t4"), lin.replies["session-t4"])
 		}
 	})
+
+	t.Run("re-delegating a ticket that stopped without a change plans again", func(t *testing.T) {
+		agent.result = runner.Result{Patch: "diff --git a/y b/y\n", Summary: "Changed y."}
+		e := linear.SessionEvent{Action: linear.Created, OrganizationID: "org", SessionID: "session-t4b", IssueID: "t4"}
+		if err := intake.ReceiveLinearSession(ctx, linearConn, "delivery-t4b", e); err != nil {
+			t.Fatal(err)
+		}
+		drain()
+		if pr, ok := gh.pr("aier/t4"); !ok || !pr.AutoMerge || lifecycle("t4") != "active" {
+			t.Fatalf("PR found %t, lifecycle %q; want a new attempt with a PR", ok, lifecycle("t4"))
+		}
+	})
+
+	t.Run("an unclear ticket gets a question, and the reply restarts planning", func(t *testing.T) {
+		agent.plan = runner.Plan{Decision: "clarify", Message: "Which page should say hello?"}
+		delegate("t8")
+		if _, ok := gh.pr("aier/t8"); ok || lifecycle("t8") != "suspended" ||
+			!strings.Contains(lin.replies["session-t8"], "Which page") || !strings.Contains(lin.replies["session-t8"], "Reply here") {
+			t.Fatalf("lifecycle %q, reply %q; want the question and no PR", lifecycle("t8"), lin.replies["session-t8"])
+		}
+		agent.plan = proceed
+		e := linear.SessionEvent{Action: linear.Prompted, OrganizationID: "org", SessionID: "session-t8", Body: "The home page"}
+		if err := intake.ReceiveLinearSession(ctx, linearConn, "reply-t8", e); err != nil {
+			t.Fatal(err)
+		}
+		drain()
+		if !strings.Contains(agent.planPrompt, "aier: Which page should say hello?\nreply: The home page") {
+			t.Fatalf("plan prompt lacks the conversation:\n%s", agent.planPrompt)
+		}
+		if pr, ok := gh.pr("aier/t8"); !ok || !pr.AutoMerge || !strings.Contains(gh.lastBody, "x is changed") {
+			t.Fatalf("PR found %t, body %q; want a PR that carries the accepted plan", ok, gh.lastBody)
+		}
+		if a := lin.activities["session-t8"]; !slices.Contains(a, "Got your reply. Planning again with it.") ||
+			!slices.ContainsFunc(a, func(s string) bool { return strings.HasPrefix(s, "Plan\n") }) {
+			t.Fatalf("activities %q; want the replan note and the posted plan", a)
+		}
+	})
+
+	t.Run("a second delegation while working gets a reply", func(t *testing.T) {
+		e := linear.SessionEvent{Action: linear.Created, OrganizationID: "org", SessionID: "session-t8b", IssueID: "t8"}
+		if err := intake.ReceiveLinearSession(ctx, linearConn, "delivery-t8b", e); err != nil {
+			t.Fatal(err)
+		}
+		drain()
+		if !strings.Contains(lin.replies["session-t8b"], "already working") {
+			t.Fatalf("reply %q; want a reply so the session does not hang", lin.replies["session-t8b"])
+		}
+	})
+
+	t.Run("a ticket for another repository is redirected", func(t *testing.T) {
+		agent.plan = runner.Plan{Decision: "redirect", Message: "This needs the API repository."}
+		delegate("t9")
+		if _, ok := gh.pr("aier/t9"); ok || lifecycle("t9") != "redirected" || lin.replies["session-t9"] != "This needs the API repository." {
+			t.Fatalf("lifecycle %q, reply %q; want redirected with the reason", lifecycle("t9"), lin.replies["session-t9"])
+		}
+	})
 }
-
-type agentFunc func() (runner.Result, error)
-
-func (f agentFunc) Run(context.Context, string, string) (runner.Result, error) { return f() }

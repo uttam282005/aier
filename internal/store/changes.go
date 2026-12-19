@@ -40,7 +40,7 @@ func (s Store) CompleteAttempt(ctx context.Context, job Job, p SessionParams, a 
 		}
 		var attemptID string
 		if err := tx.QueryRowContext(ctx, `INSERT INTO attempts (workflow_id, base_sha, patch, summary, usage)
-			VALUES ($1, $2, $3, $4, $5) RETURNING id`, job.WorkflowID, a.BaseSHA, a.Patch, a.Summary, usage).Scan(&attemptID); err != nil {
+			VALUES ($1, $2, $3, $4, $5) RETURNING id`, job.WorkflowID, a.BaseSHA, []byte(a.Patch), a.Summary, usage).Scan(&attemptID); err != nil {
 			return fmt.Errorf("record attempt: %w", err)
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO changes (workflow_id, attempt_id, repository, branch)
@@ -72,11 +72,12 @@ type Change struct {
 func (s Store) LoadChange(ctx context.Context, workflowID string) (c Change, err error) {
 	var number sql.NullInt64
 	var nodeID, url, head sql.NullString
+	var patch []byte
 	err = s.DB.QueryRowContext(ctx, `SELECT c.repository, c.branch, a.base_sha, a.patch, a.summary, a.created_at,
 			c.pr_number, c.pr_node_id, c.pr_url, c.head_sha
 		FROM changes c JOIN attempts a ON a.id = c.attempt_id WHERE c.workflow_id = $1`, workflowID).
-		Scan(&c.Repository, &c.Branch, &c.BaseSHA, &c.Patch, &c.Summary, &c.AttemptAt, &number, &nodeID, &url, &head)
-	c.PRNumber, c.PRNodeID, c.PRURL, c.HeadSHA = int(number.Int64), nodeID.String, url.String, head.String
+		Scan(&c.Repository, &c.Branch, &c.BaseSHA, &patch, &c.Summary, &c.AttemptAt, &number, &nodeID, &url, &head)
+	c.Patch, c.PRNumber, c.PRNodeID, c.PRURL, c.HeadSHA = string(patch), int(number.Int64), nodeID.String, url.String, head.String
 	return c, err
 }
 

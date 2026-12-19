@@ -406,7 +406,8 @@ func TestTicketToMerge(t *testing.T) {
 	})
 
 	t.Run("re-delegating a ticket that stopped without a change plans again", func(t *testing.T) {
-		agent.result = runner.Result{Patch: "diff --git a/y b/y\n", Summary: "Changed y."}
+		// A file git diffs as text need not be UTF-8, like the PDF in AIR-5.
+		agent.result = runner.Result{Patch: "diff --git a/y.pdf b/y.pdf\n-%PDF \x93\xff\n", Summary: "Changed y."}
 		e := linear.SessionEvent{Action: linear.Created, OrganizationID: "org", SessionID: "session-t4b", IssueID: "t4"}
 		if err := intake.ReceiveLinearSession(ctx, linearConn, "delivery-t4b", e); err != nil {
 			t.Fatal(err)

@@ -25,6 +25,7 @@ var longJobs = map[string]time.Duration{
 
 const (
 	maxAgentRuns = 2       // an agent failure is retried once, then reported
+	maxTries     = 5       // any other failure, such as saving the result, reruns the agent this often at most
 	maxPatch     = 1 << 20 // larger changes are out of scope for one pilot PR
 )
 
@@ -101,6 +102,9 @@ func planText(p runner.Plan) string {
 // attempt runs the agent on a fresh checkout of the default branch and keeps
 // its patch. The checkout never holds a GitHub credential.
 func (a *Intake) attempt(ctx context.Context, job store.Job, p store.SessionParams) error {
+	if job.Attempts > maxTries {
+		return a.stop(ctx, job, p, "attempt_failed", fmt.Sprintf("The coding attempt failed %d times, so I stopped. An operator can check the worker log.", maxTries))
+	}
 	issue, err := a.Linear.ReadIssue(ctx, p.IssueID)
 	if err != nil {
 		return err

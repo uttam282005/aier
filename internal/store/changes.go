@@ -62,6 +62,7 @@ func (s Store) StopWorkflow(ctx context.Context, job Job, result string) error {
 
 // Change is a ticket's change with the attempt it publishes.
 type Change struct {
+	AttemptID, AttemptKind, TriggerID           string
 	Repository, Branch, BaseSHA, Patch, Summary string
 	AttemptAt                                   time.Time
 	PRNumber                                    int
@@ -71,13 +72,13 @@ type Change struct {
 // LoadChange reads the workflow's change.
 func (s Store) LoadChange(ctx context.Context, workflowID string) (c Change, err error) {
 	var number sql.NullInt64
-	var nodeID, url, head sql.NullString
+	var triggerID, nodeID, url, head sql.NullString
 	var patch []byte
-	err = s.DB.QueryRowContext(ctx, `SELECT c.repository, c.branch, a.base_sha, a.patch, a.summary, a.created_at,
+	err = s.DB.QueryRowContext(ctx, `SELECT a.id, a.kind, a.trigger_id, c.repository, c.branch, a.base_sha, a.patch, a.summary, a.created_at,
 			c.pr_number, c.pr_node_id, c.pr_url, c.head_sha
 		FROM changes c JOIN attempts a ON a.id = c.attempt_id WHERE c.workflow_id = $1`, workflowID).
-		Scan(&c.Repository, &c.Branch, &c.BaseSHA, &patch, &c.Summary, &c.AttemptAt, &number, &nodeID, &url, &head)
-	c.Patch, c.PRNumber, c.PRNodeID, c.PRURL, c.HeadSHA = string(patch), int(number.Int64), nodeID.String, url.String, head.String
+		Scan(&c.AttemptID, &c.AttemptKind, &triggerID, &c.Repository, &c.Branch, &c.BaseSHA, &patch, &c.Summary, &c.AttemptAt, &number, &nodeID, &url, &head)
+	c.TriggerID, c.Patch, c.PRNumber, c.PRNodeID, c.PRURL, c.HeadSHA = triggerID.String, string(patch), int(number.Int64), nodeID.String, url.String, head.String
 	return c, err
 }
 
@@ -95,7 +96,7 @@ const watchEvery = 2 * time.Minute
 // CompletePublish completes publishing and starts watching the PR.
 func (s Store) CompletePublish(ctx context.Context, job Job, p SessionParams) error {
 	return s.complete(ctx, job, "published", func(tx *sql.Tx) error {
-		_, err := schedule(ctx, tx, &job.WorkflowID, "watch_pull_request", "watch_pull_request:"+job.WorkflowID, p, 5, watchEvery)
+		_, err := schedule(ctx, tx, &job.WorkflowID, "watch_pull_request", attemptKey("watch_pull_request", job.WorkflowID, p.AttemptID), p, 5, watchEvery)
 		return err
 	})
 }

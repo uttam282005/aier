@@ -20,6 +20,7 @@ import (
 var longJobs = map[string]time.Duration{
 	"plan_change":    10 * time.Minute,
 	"run_attempt":    25 * time.Minute,
+	"run_followup":   25 * time.Minute,
 	"publish_change": 3 * time.Minute,
 }
 
@@ -41,12 +42,16 @@ type CodeHost interface {
 	EnableAutoMerge(ctx context.Context, nodeID, headSHA string) error
 	DisableAutoMerge(ctx context.Context, nodeID string) error
 	Merge(ctx context.Context, repo string, number int, headSHA string) error
+	ReplyToReviewComment(ctx context.Context, repo string, prNumber int, replyToID int64, body string) error
+	FindReviewThread(ctx context.Context, repo string, prNumber int, commentID int64) (string, bool, error)
+	ResolveReviewThread(ctx context.Context, threadID string) error
 }
 
 // Agent plans and makes a change on a checkout.
 type Agent interface {
 	Plan(ctx context.Context, dir, prompt string) (runner.Plan, error)
 	Run(ctx context.Context, dir, prompt string) (runner.Result, error)
+	RunReview(ctx context.Context, dir, prompt string) (runner.ReviewResult, error)
 }
 
 // plan has the agent assess the ticket against the code before any change,
@@ -139,13 +144,8 @@ func (a *Intake) attempt(ctx context.Context, job store.Job, p store.SessionPara
 		}
 		return a.stop(ctx, job, p, "agent_failed", "The coding agent failed twice, so I stopped. Last error: "+err.Error())
 	}
-	switch {
-	case res.Patch == "":
-		return a.stop(ctx, job, p, "no_change", strings.TrimSpace(res.Summary+"\n\nI made no code change, so there is nothing to review."))
-	case len(res.Patch) > maxPatch:
-		return a.stop(ctx, job, p, "patch_too_large", "The change came out larger than one pull request should be, so I stopped.")
-	case strings.Contains(res.Patch, " a/.github/workflows/") || strings.Contains(res.Patch, " b/.github/workflows/"):
-		return a.stop(ctx, job, p, "changes_ci", "The change edits CI workflows, which I am not allowed to change, so I stopped.")
+	if result, msg, blocked := validatePatch(res.Patch, res.Summary); blocked {
+		return a.stop(ctx, job, p, result, msg)
 	}
 	attempt := store.Attempt{BaseSHA: base, Patch: res.Patch, Summary: res.Summary, Usage: res.Usage}
 	return a.Store.CompleteAttempt(ctx, job, p, attempt, a.Repository, "aier/"+strings.ToLower(issue.Identifier))
@@ -193,30 +193,62 @@ func (a *Intake) publish(ctx context.Context, job store.Job, p store.SessionPara
 	if err != nil {
 		return err
 	}
-	if found && pr.HeadSHA != head {
-		return a.stop(ctx, job, p, "head_moved", fmt.Sprintf(
-			"Someone pushed to %s after my change, so I won't merge it on my earlier checks: %s", c.Branch, pr.URL))
-	}
-	if !found {
-		if err := a.GitHub.Push(ctx, dir, c.Branch); err != nil {
-			return err
+	pushed := false
+	if c.AttemptKind != "" && c.AttemptKind != "initial" {
+		if !found || pr.State != "open" {
+			return a.Store.CompletePublish(ctx, job, p)
 		}
-		base, err := a.GitHub.DefaultBranch(ctx, c.Repository)
-		if err != nil {
-			return err
+		switch pr.HeadSHA {
+		case head:
+			// Already pushed on an earlier try of this follow-up.
+		case c.BaseSHA:
+			if err := a.GitHub.Push(ctx, dir, c.Branch); err != nil {
+				return err
+			}
+			pushed, pr.HeadSHA = true, head
+		default:
+			// Someone pushed while the follow-up ran: never overwrite it.
+			count, err := a.Store.FollowUpCount(ctx, job.WorkflowID)
+			if err != nil {
+				return err
+			}
+			if count < maxFollowUpAttempts && c.TriggerID != "" {
+				return a.Store.RescheduleFollowUpForMovedHead(ctx, job, p, pr.HeadSHA)
+			}
+			return a.stop(ctx, job, p, "head_moved", fmt.Sprintf(
+				"Someone pushed to %s while I was working on a follow-up and I reached the attempt limit (%d), so I stopped: %s",
+				c.Branch, maxFollowUpAttempts, pr.URL))
 		}
-		if pr, err = a.GitHub.CreatePullRequest(ctx, c.Repository, github.NewPullRequest{
-			Title: issue.Identifier + ": " + issue.Title,
-			Body:  c.Summary + "\n\n" + planText(scope) + "\n\n---\nLinear: " + issue.URL + "\nOpened by aier. GitHub merges it once the required checks pass.",
-			Head:  c.Branch, Base: base,
-		}); err != nil {
-			return err
+	} else {
+		if found && pr.HeadSHA != head {
+			return a.stop(ctx, job, p, "head_moved", fmt.Sprintf(
+				"Someone pushed to %s after my change, so I won't merge it on my earlier checks: %s", c.Branch, pr.URL))
+		}
+		if !found {
+			if err := a.GitHub.Push(ctx, dir, c.Branch); err != nil {
+				return err
+			}
+			base, err := a.GitHub.DefaultBranch(ctx, c.Repository)
+			if err != nil {
+				return err
+			}
+			if pr, err = a.GitHub.CreatePullRequest(ctx, c.Repository, github.NewPullRequest{
+				Title: issue.Identifier + ": " + issue.Title,
+				Body:  c.Summary + "\n\n" + planText(scope) + "\n\n---\nLinear: " + issue.URL + "\nOpened by aier. GitHub merges it once the required checks pass.",
+				Head:  c.Branch, Base: base,
+			}); err != nil {
+				return err
+			}
 		}
 	}
 	if err := a.Store.RecordPullRequest(ctx, job.WorkflowID, pr, head); err != nil {
 		return err
 	}
-	if posted, err := a.Linear.Posted(ctx, p.SessionID, pr.URL); err != nil {
+	if c.AttemptKind != "" && c.AttemptKind != "initial" {
+		if err := a.finishFollowUp(ctx, c, pr); err != nil {
+			return err
+		}
+	} else if posted, err := a.Linear.Posted(ctx, p.SessionID, pr.URL); err != nil {
 		return err
 	} else if !posted {
 		if err := a.Linear.Respond(ctx, p.SessionID, "Opened "+pr.URL+". GitHub merges it once CI passes.\n\n"+c.Summary); err != nil {
@@ -224,7 +256,7 @@ func (a *Intake) publish(ctx context.Context, job store.Job, p store.SessionPara
 		}
 	}
 	// A resumed ticket's PR may have merged or closed meanwhile; watching reports it.
-	if pr.State == "open" && !pr.AutoMerge {
+	if pr.State == "open" && (!pr.AutoMerge || pushed) {
 		if err := a.Store.Guard(ctx, job, func() error {
 			err := a.GitHub.EnableAutoMerge(ctx, pr.NodeID, head)
 			if errors.Is(err, github.ErrNothingToWaitFor) {

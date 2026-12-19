@@ -61,3 +61,23 @@ func TestParsePlan(t *testing.T) {
 		}
 	}
 }
+
+func TestParseReviewOutcome(t *testing.T) {
+	cases := []struct {
+		in string
+		ok bool
+	}{
+		{`{"action":"fix_and_resolve","reply":"Fixed nil check.","summary":"Added nil guard."}`, true},
+		{`{"action":"reply_only","reply":"Needs explicit sign-off.","summary":""}`, true},
+		{`{"action":"escalate","reply":"Conflicts with accepted scope.","summary":""}`, true},
+		{`{"action":"fix_and_resolve","reply":"","summary":"missing reply"}`, false},
+		{`{"action":"merge","reply":"bad action","summary":""}`, false},
+		{`not json`, false},
+	}
+	for _, tc := range cases {
+		_, err := parseReviewOutcome(tc.in)
+		if (err == nil) != tc.ok {
+			t.Errorf("parseReviewOutcome(%q): err=%v, want ok=%t", tc.in, err, tc.ok)
+		}
+	}
+}

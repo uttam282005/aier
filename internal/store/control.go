@@ -78,7 +78,7 @@ func control(ctx context.Context, tx *sql.Tx, workflowID, action, sessionID stri
 	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET status = 'done', result = 'superseded',
 		lease_token = NULL, lease_expires_at = NULL
 		WHERE workflow_id = $1 AND status = 'pending'
-		  AND kind IN ('plan_change', 'run_attempt', 'publish_change', 'watch_pull_request', 'complete_change', 'pause_change', 'resume_change')`, workflowID); err != nil {
+		  AND kind IN ('plan_change', 'run_attempt', 'run_followup', 'publish_change', 'watch_pull_request', 'complete_change', 'pause_change', 'resume_change')`, workflowID); err != nil {
 		return "", err
 	}
 	p, err := sessionParams(ctx, tx, workflowID)
@@ -91,12 +91,14 @@ func control(ctx context.Context, tx *sql.Tx, workflowID, action, sessionID stri
 	if action == "pause" || action == "cancel" {
 		return schedule(ctx, tx, &workflowID, action+"_change", action+"_change:"+workflowID, p, 40, 0)
 	}
-	var attempted bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM changes WHERE workflow_id = $1)`, workflowID).Scan(&attempted); err != nil {
+	var attemptID sql.NullString
+	err = tx.QueryRowContext(ctx, `SELECT attempt_id FROM changes WHERE workflow_id = $1`, workflowID).Scan(&attemptID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return "", err
 	}
-	if attempted { // publishing re-checks the head and turns auto-merge back on
-		_, err = schedule(ctx, tx, &workflowID, "publish_change", "publish_change:"+workflowID, p, 20, 0)
+	if attemptID.Valid { // publishing re-checks the head and turns auto-merge back on
+		p.AttemptID = attemptID.String
+		_, err = schedule(ctx, tx, &workflowID, "publish_change", attemptKey("publish_change", workflowID, p.AttemptID), p, 20, 0)
 	} else {
 		_, err = schedule(ctx, tx, &workflowID, "plan_change", "plan_change:"+workflowID, p, 10, 0)
 	}

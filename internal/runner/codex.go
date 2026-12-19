@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -65,6 +66,62 @@ const planSchema = `{"type":"object","additionalProperties":false,
  "intended_behavior":{"type":"string"},
  "acceptance_criteria":{"type":"array","items":{"type":"string"}},
  "message":{"type":"string"}}}`
+
+// ErrTransient marks a temporary runner/infrastructure failure (container
+// crash, timeout, or transient CLI error) distinct from a failing test or code problem.
+var ErrTransient = errors.New("transient runner failure")
+
+// ReviewOutcome is the structured decision for a PR review comment follow-up.
+type ReviewOutcome struct {
+	Action  string `json:"action"`  // "fix_and_resolve", "reply_only", or "escalate"
+	Reply   string `json:"reply"`   // concise reply posted in the original review thread
+	Summary string `json:"summary"` // what changed and how it was verified
+}
+
+// ReviewActions lists allowed review follow-up actions.
+var ReviewActions = []string{"fix_and_resolve", "reply_only", "escalate"}
+
+const reviewSchema = `{"type":"object","additionalProperties":false,
+"required":["action","reply","summary"],
+"properties":{
+ "action":{"type":"string","enum":["fix_and_resolve","reply_only","escalate"]},
+ "reply":{"type":"string"},
+ "summary":{"type":"string"}}}`
+
+// ReviewResult combines the structured review outcome with any patch left in dir.
+type ReviewResult struct {
+	Outcome ReviewOutcome
+	Patch   string
+	Usage   json.RawMessage
+}
+
+// RunReview runs Codex on a PR review comment and returns both its patch and
+// structured action/reply decision.
+func (c Codex) RunReview(ctx context.Context, dir, prompt string) (ReviewResult, error) {
+	summary, events, err := c.exec(ctx, dir, prompt, reviewSchema)
+	if err != nil {
+		return ReviewResult{}, err
+	}
+	outcome, err := parseReviewOutcome(summary)
+	if err != nil {
+		return ReviewResult{}, err
+	}
+	patch, err := diff(ctx, dir)
+	if err != nil {
+		return ReviewResult{}, err
+	}
+	return ReviewResult{Outcome: outcome, Patch: patch, Usage: lastUsage(events)}, nil
+}
+
+func parseReviewOutcome(s string) (o ReviewOutcome, err error) {
+	if err := json.Unmarshal([]byte(s), &o); err != nil {
+		return ReviewOutcome{}, fmt.Errorf("agent review outcome is not JSON: %w: %s", err, tail(s, 200))
+	}
+	if !slices.Contains(ReviewActions, o.Action) || strings.TrimSpace(o.Reply) == "" {
+		return ReviewOutcome{}, fmt.Errorf("agent review outcome is incomplete: %s", tail(s, 200))
+	}
+	return o, nil
+}
 
 // Plan lets Codex read the checkout at dir and assess the ticket. Anything it
 // changes there is ignored.
@@ -134,9 +191,9 @@ func (c Codex) exec(ctx context.Context, dir, prompt, schema string) (string, []
 	cmd.Stdout, cmd.Stderr = &events, &stderr
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
-			return "", nil, fmt.Errorf("agent stopped: %w", ctx.Err())
+			return "", nil, fmt.Errorf("%w: agent stopped: %v", ErrTransient, ctx.Err())
 		}
-		return "", nil, fmt.Errorf("agent failed: %w: %s", err, tail(stderr.String(), 500))
+		return "", nil, fmt.Errorf("%w: agent failed: %v: %s", ErrTransient, err, tail(stderr.String(), 500))
 	}
 	summary, _ := os.ReadFile(filepath.Join(home, "summary.md"))
 	return strings.TrimSpace(string(summary)), events.Bytes(), nil
@@ -233,6 +290,72 @@ Choose one decision:
 aier commits the change and opens the pull request itself, so a ticket that asks for a pull request is
 asking for the change. Write for the ticket's author: short sentences, no file paths outside the repository.`,
 		identifier, title, strings.TrimSpace(description), thread)
+}
+
+// FollowUpPrompt builds the prompt for fixing a failed CI check or responding
+// to a PR review comment on the current PR branch head.
+func FollowUpPrompt(identifier, title, description string, plan Plan, previousSummary, kind, path, triggerContext string) string {
+	handoff := strings.TrimSpace(previousSummary)
+	if handoff == "" {
+		handoff = "(none)"
+	}
+	if kind == "review_fix" {
+		location := ""
+		if path != "" {
+			location = "File: " + path + "\n"
+		}
+		return fmt.Sprintf(`You are addressing a pull request review comment for a Linear ticket on this branch.
+
+Ticket %s: %s
+%s
+
+Accepted plan
+Intended behavior: %s
+Acceptance criteria:
+%s
+
+Previous attempt handoff:
+%s
+
+Review comment to address:
+%s%s
+
+Rules:
+- Read the comment carefully and decide the right action:
+  - fix_and_resolve: routine actionable feedback you fixed in this branch; leave changes in the working tree and verify the affected CI checks.
+  - reply_only: a question, explicit sign-off request, or disagreement that needs no code change; make NO file edits and leave the thread for the reviewer.
+  - escalate: feedback that conflicts with the accepted scope or requires a maintainer decision; make NO file edits and explain why.
+- Do not change privileged build/CI configuration (.github/workflows, .github/actions, CODEOWNERS).
+- Do not commit, push, or create branches; aier commits and pushes your edits to the same PR.
+- In "reply", write a concise reply for the original GitHub review thread stating what changed and how you verified it (or answering the question). Use repo-relative file paths.
+- In "summary", write a short PR update summary.`,
+			identifier, title, strings.TrimSpace(description), plan.IntendedBehavior, bullets(plan.AcceptanceCriteria),
+			handoff, location, strings.TrimSpace(triggerContext))
+	}
+	return fmt.Sprintf(`You are fixing a failing CI check on an open pull request for a Linear ticket.
+
+Ticket %s: %s
+%s
+
+Accepted plan
+Intended behavior: %s
+Acceptance criteria:
+%s
+
+Previous attempt handoff:
+%s
+
+Failed check details:
+%s
+
+Rules:
+- Make the smallest fix on this branch so the failing check passes while keeping the accepted plan intact.
+- Run the affected checks from .github/workflows locally and verify they pass.
+- Do not change privileged build/CI configuration (.github/workflows, .github/actions, CODEOWNERS).
+- Do not commit, push, or create branches; aier commits and pushes your edits to the same PR.
+- End with a short summary: what failed, what changed, and which checks you ran (repo-relative paths only).`,
+		identifier, title, strings.TrimSpace(description), plan.IntendedBehavior, bullets(plan.AcceptanceCriteria),
+		handoff, strings.TrimSpace(triggerContext))
 }
 
 func bullets(items []string) string {

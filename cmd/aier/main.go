@@ -171,7 +171,7 @@ func serve(ctx context.Context, db *sql.DB, intake *app.Intake, log *slog.Logger
 	}
 	mux := http.NewServeMux()
 	mux.Handle("POST /webhooks/linear", ingress.Linear([]byte(secret), intake.Store.LinearConnection, intake.ReceiveLinearSession, log))
-	mux.Handle("POST /webhooks/github", ingress.GitHub([]byte(ghSecret), intake.Store.GitHubConnection, intake.ReceivePullRequestMerged, log))
+	mux.Handle("POST /webhooks/github", ingress.GitHub([]byte(ghSecret), intake.Store.GitHubConnection, intake.ReceivePullRequestMerged, log, intake.ReceiveFollowUp))
 	mux.HandleFunc("GET /healthz", func(http.ResponseWriter, *http.Request) {})
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		if err := db.PingContext(r.Context()); err != nil {

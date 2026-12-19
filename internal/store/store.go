@@ -46,8 +46,10 @@ type SessionParams struct {
 	ConnectionID string `json:"connection_id"`
 	SessionID    string `json:"session_id"`
 	IssueID      string `json:"issue_id"`
-	Stop         bool   `json:"stop,omitempty"`   // the follow-up was Linear's stop request
-	Replan       bool   `json:"replan,omitempty"` // the follow-up restarted planning
+	Stop         bool   `json:"stop,omitempty"`       // the follow-up was Linear's stop request
+	Replan       bool   `json:"replan,omitempty"`     // the follow-up restarted planning
+	AttemptID    string `json:"attempt_id,omitempty"` // current attempt for publish/watch keys
+	TriggerID    string `json:"trigger_id,omitempty"` // followup_events.id for CI/review fixes
 }
 
 // ReceiveSessionCreated records a delivery, the issue's workflow, the
@@ -195,7 +197,7 @@ const claim = `UPDATE jobs SET lease_token = gen_random_uuid(),
 	WHERE id = (SELECT j.id FROM jobs j
 		WHERE j.status = 'pending' AND j.ready_at <= now() AND (j.lease_expires_at IS NULL OR j.lease_expires_at < now())
 		  AND ($1::uuid IS NULL OR j.id = $1)
-		  AND (j.kind NOT IN ('plan_change', 'run_attempt', 'publish_change', 'complete_change')
+		  AND (j.kind NOT IN ('plan_change', 'run_attempt', 'run_followup', 'publish_change', 'complete_change')
 			OR NOT EXISTS (
 			  SELECT 1 FROM workflows w
 			  JOIN resource_references r ON r.id = w.ticket_reference_id

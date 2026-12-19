@@ -62,4 +62,37 @@ func TestGitHubWebhook(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("routes CI failures and review comments to follow-up receiver", func(t *testing.T) {
+		body := `{"action":"completed","check_run":{"id":5,"name":"ci","head_sha":"h1","conclusion":"failure","pull_requests":[{"number":3}]},` +
+			`"repository":{"full_name":"o/r"},"installation":{"id":77}}`
+		mac := hmac.New(sha256.New, []byte(secret))
+		mac.Write([]byte(body))
+		req := httptest.NewRequest("POST", "/webhooks/github", strings.NewReader(body))
+		req.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+		req.Header.Set("X-GitHub-Delivery", "d-fu")
+		req.Header.Set("X-GitHub-Event", "check_run")
+		got := 0
+		h := ingress.GitHub([]byte(secret),
+			func(_ context.Context, installation string) (string, bool, error) {
+				return "conn-1", installation == "77", nil
+			},
+			func(context.Context, string, string, github.MergedPullRequest) error {
+				t.Fatal("unexpected merge event")
+				return nil
+			},
+			slog.New(slog.NewTextHandler(io.Discard, nil)),
+			func(_ context.Context, conn, delivery string, f github.FollowUpEvent) error {
+				got++
+				if conn != "conn-1" || delivery != "d-fu" || f.Kind != "ci_fix" || f.PRNumber != 3 {
+					t.Errorf("got %s %s %+v", conn, delivery, f)
+				}
+				return nil
+			})
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != 200 || got != 1 {
+			t.Fatalf("status %d got %d; want 200 and 1", rec.Code, got)
+		}
+	})
 }

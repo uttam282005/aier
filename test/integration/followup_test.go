@@ -1,0 +1,299 @@
+package integration_test
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"log/slog"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/uttam282005/aier/internal/app"
+	"github.com/uttam282005/aier/internal/integrations/github"
+	"github.com/uttam282005/aier/internal/integrations/linear"
+	"github.com/uttam282005/aier/internal/runner"
+	"github.com/uttam282005/aier/internal/store"
+	"github.com/uttam282005/aier/migrations"
+)
+
+func TestFollowUpLoop(t *testing.T) {
+	db := emptySchema(t)
+	ctx := context.Background()
+	if err := migrations.Apply(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	var linearConn, githubConn string
+	if err := db.QueryRow(`WITH i AS (INSERT INTO installations DEFAULT VALUES RETURNING id),
+		l AS (INSERT INTO integration_connections (installation_id, provider, role, external_account_id, allowed_project_ids)
+			SELECT id, 'linear', 'tracker', 'org', '{p1}' FROM i RETURNING id),
+		g AS (INSERT INTO integration_connections (installation_id, provider, role, external_account_id)
+			SELECT id, 'github', 'code_host', 'inst-1' FROM i RETURNING id)
+		SELECT (SELECT id FROM l), (SELECT id FROM g)`).Scan(&linearConn, &githubConn); err != nil {
+		t.Fatal(err)
+	}
+	st := store.Store{DB: db}
+	delegated := linear.Delegation{AppID: "app", DelegateID: "app", ProjectID: "p1"}
+	lin := newFakeLinear(map[string]linear.Delegation{})
+	gh := newFakeGitHub()
+	proceed := runner.Plan{Decision: "proceed", IntendedBehavior: "fix bug", AcceptanceCriteria: []string{"tests pass"}}
+	agent := &fakeAgent{plan: proceed, result: runner.Result{Patch: "diff --git a/a.go b/a.go\n+init\n", Summary: "Initial handoff summary."}}
+	intake := &app.Intake{Store: st, Linear: lin, GitHub: gh, Agent: agent, Repository: "o/r",
+		LeasePoll: 10 * time.Millisecond, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+
+	drain := func() {
+		intake.Wait()
+		for intake.RunDue(ctx) {
+		}
+	}
+	openPR := func(issue string) github.PullRequest {
+		t.Helper()
+		agent.result = runner.Result{Patch: "diff --git a/a.go b/a.go\n+init-" + issue + "\n", Summary: "Initial handoff for " + issue}
+		lin.delegations[issue] = delegated
+		e := linear.SessionEvent{Action: linear.Created, OrganizationID: "org", SessionID: "session-" + issue, IssueID: issue}
+		if err := intake.ReceiveLinearSession(ctx, linearConn, "del-"+issue, e); err != nil {
+			t.Fatal(err)
+		}
+		drain()
+		pr, ok := gh.pr("aier/" + issue)
+		if !ok {
+			t.Fatalf("PR not opened for %s", issue)
+		}
+		return pr
+	}
+	lifecycle := func(issue string) (l string) {
+		t.Helper()
+		if err := db.QueryRow(`SELECT w.lifecycle FROM workflows w JOIN resource_references r ON r.id = w.ticket_reference_id
+			WHERE r.external_id = $1`, issue).Scan(&l); err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+
+	t.Run("failed CI check fixes the same PR with handoff and merges", func(t *testing.T) {
+		pr := openPR("f1")
+		origHead := pr.HeadSHA
+
+		agent.result = runner.Result{Patch: "diff --git a/a.go b/a.go\n+fixed-ci\n", Summary: "Fixed failing test."}
+		ev := github.FollowUpEvent{
+			InstallationID: "inst-1", Repository: "o/r", Kind: "ci_fix",
+			ExternalID: "10:" + origHead, PRNumber: pr.Number, HeadSHA: origHead,
+			Context: "Check \"ci\" failure\n\nTestFoo failed",
+		}
+		// Duplicate delivery schedules only one follow-up.
+		if err := intake.ReceiveFollowUp(ctx, githubConn, "ci-f1-a", ev); err != nil {
+			t.Fatal(err)
+		}
+		if err := intake.ReceiveFollowUp(ctx, githubConn, "ci-f1-a", ev); err != nil {
+			t.Fatal(err)
+		}
+		if err := intake.ReceiveFollowUp(ctx, githubConn, "ci-f1-b", ev); err != nil {
+			t.Fatal(err)
+		}
+		drain()
+
+		if !strings.Contains(agent.followUpPrompt, "Initial handoff for f1") || !strings.Contains(agent.followUpPrompt, "TestFoo failed") {
+			t.Fatalf("follow-up prompt missing handoff or failure:\n%s", agent.followUpPrompt)
+		}
+		updated, _ := gh.pr("aier/f1")
+		if updated.Number != pr.Number || updated.HeadSHA == origHead || !updated.AutoMerge {
+			t.Fatalf("PR after CI fix = %+v (origHead=%s); want same PR, new head, auto-merge re-pinned", updated, origHead)
+		}
+		// Simulate merge of updated head -> ticket completes to Done.
+		m := gh.merge("aier/f1")
+		if err := intake.ReceivePullRequestMerged(ctx, githubConn, "merged-f1",
+			github.MergedPullRequest{InstallationID: "inst-1", Repository: "o/r", Number: m.Number, MergeSHA: m.MergeSHA}); err != nil {
+			t.Fatal(err)
+		}
+		drain()
+		if lifecycle("f1") != "completed" || lin.states["f1"] != "completed" {
+			t.Fatalf("lifecycle=%q linear=%q; want completed", lifecycle("f1"), lin.states["f1"])
+		}
+		var count int
+		db.QueryRow(`SELECT count(*) FROM attempts a JOIN workflows w ON w.id = a.workflow_id
+			JOIN resource_references r ON r.id = w.ticket_reference_id WHERE r.external_id = 'f1' AND a.kind = 'ci_fix'`).Scan(&count)
+		if count != 1 {
+			t.Fatalf("ci_fix attempts = %d; want 1", count)
+		}
+	})
+
+	t.Run("routine review comment replies and resolves thread, sign-off stays open", func(t *testing.T) {
+		pr := openPR("f2")
+		origHead := pr.HeadSHA
+
+		// Routine comment: code change + reply + resolve.
+		agent.reviewResult = runner.ReviewResult{
+			Outcome: runner.ReviewOutcome{Action: "fix_and_resolve", Reply: "Renamed variable and ran tests.", Summary: "Renamed variable."},
+			Patch:   "diff --git a/a.go b/a.go\n+renamed\n",
+		}
+		c1 := github.FollowUpEvent{
+			InstallationID: "inst-1", Repository: "o/r", Kind: "review_fix",
+			ExternalID: "101", PRNumber: pr.Number, HeadSHA: origHead,
+			CommentID: 101, Author: "alice", Path: "a.go", Context: "Please rename v to count.",
+		}
+		if err := intake.ReceiveFollowUp(ctx, githubConn, "rev-f2-1", c1); err != nil {
+			t.Fatal(err)
+		}
+		drain()
+		if !slices.Contains(gh.replies[101], "Renamed variable and ran tests.") {
+			t.Fatalf("replies[101] = %v; want reply", gh.replies[101])
+		}
+		if !slices.Contains(gh.resolvedThreads, "PRRT_101") {
+			t.Fatalf("resolved = %v; want PRRT_101", gh.resolvedThreads)
+		}
+
+		// Sign-off / reply-only comment: reply posted, thread stays OPEN, no new commit.
+		pr2, _ := gh.pr("aier/f2")
+		agent.reviewResult = runner.ReviewResult{
+			Outcome: runner.ReviewOutcome{Action: "reply_only", Reply: "Leaving open for your explicit sign-off."},
+		}
+		c2 := github.FollowUpEvent{
+			InstallationID: "inst-1", Repository: "o/r", Kind: "review_fix",
+			ExternalID: "102", PRNumber: pr2.Number, HeadSHA: pr2.HeadSHA,
+			CommentID: 102, Author: "alice", Path: "a.go", Context: "Can you confirm this matches the spec?",
+		}
+		if err := intake.ReceiveFollowUp(ctx, githubConn, "rev-f2-2", c2); err != nil {
+			t.Fatal(err)
+		}
+		drain()
+		if !slices.Contains(gh.replies[102], "Leaving open for your explicit sign-off.") {
+			t.Fatalf("replies[102] = %v; want reply", gh.replies[102])
+		}
+		if slices.Contains(gh.resolvedThreads, "PRRT_102") {
+			t.Fatalf("thread PRRT_102 was resolved; want left open")
+		}
+		if pr3, _ := gh.pr("aier/f2"); pr3.HeadSHA != pr2.HeadSHA {
+			t.Fatalf("head moved from %s to %s on reply_only", pr2.HeadSHA, pr3.HeadSHA)
+		}
+
+		// Escalate comment: reply posted, thread left OPEN, workflow suspended.
+		agent.reviewResult = runner.ReviewResult{
+			Outcome: runner.ReviewOutcome{Action: "escalate", Reply: "This asks to drop the API field, which is outside accepted scope."},
+		}
+		c3 := github.FollowUpEvent{
+			InstallationID: "inst-1", Repository: "o/r", Kind: "review_fix",
+			ExternalID: "103", PRNumber: pr2.Number, HeadSHA: pr2.HeadSHA,
+			CommentID: 103, Author: "bob", Path: "api.go", Context: "Drop this field.",
+		}
+		if err := intake.ReceiveFollowUp(ctx, githubConn, "rev-f2-3", c3); err != nil {
+			t.Fatal(err)
+		}
+		drain()
+		if slices.Contains(gh.resolvedThreads, "PRRT_103") || lifecycle("f2") != "suspended" {
+			t.Fatalf("resolved=%v lifecycle=%q; want open and suspended", gh.resolvedThreads, lifecycle("f2"))
+		}
+	})
+
+	t.Run("human push during follow-up is never overwritten and triggers retry on new head", func(t *testing.T) {
+		pr := openPR("f3")
+		origHead := pr.HeadSHA
+		humanHead := "human-sha-1"
+		movedOnce := false
+		agent.runFn = func(_ context.Context, _ string, _ string) (runner.Result, error) {
+			if !movedOnce {
+				movedOnce = true
+				gh.mu.Lock()
+				gh.branches["aier/f3"] = humanHead
+				gh.prs[pr.Number].HeadSHA = humanHead
+				gh.mu.Unlock()
+				return runner.Result{Patch: "diff --git a/a.go b/a.go\n+stale\n", Summary: "Stale attempt."}, nil
+			}
+			return runner.Result{Patch: "diff --git a/a.go b/a.go\n+on-human\n", Summary: "Built on human head."}, nil
+		}
+		defer func() { agent.runFn = nil }()
+
+		ev := github.FollowUpEvent{
+			InstallationID: "inst-1", Repository: "o/r", Kind: "ci_fix",
+			ExternalID: "30:" + origHead, PRNumber: pr.Number, HeadSHA: origHead,
+			Context: "Check \"ci\" failure",
+		}
+		if err := intake.ReceiveFollowUp(ctx, githubConn, "ci-f3", ev); err != nil {
+			t.Fatal(err)
+		}
+		drain()
+
+		updated, _ := gh.pr("aier/f3")
+		if gh.parents[updated.HeadSHA] != humanHead || !updated.AutoMerge {
+			t.Fatalf("parent of %s = %q, autoMerge=%t; want commit built on %s with auto-merge",
+				updated.HeadSHA, gh.parents[updated.HeadSHA], updated.AutoMerge, humanHead)
+		}
+	})
+
+	t.Run("transient runner error retries without burning follow-up budget", func(t *testing.T) {
+		pr := openPR("f4")
+		origHead := pr.HeadSHA
+		calls := 0
+		agent.runFn = func(context.Context, string, string) (runner.Result, error) {
+			calls++
+			if calls == 1 {
+				return runner.Result{}, fmt.Errorf("%w: docker timeout", runner.ErrTransient)
+			}
+			return runner.Result{Patch: "diff --git a/a.go b/a.go\n+recovered\n", Summary: "Recovered."}, nil
+		}
+		defer func() { agent.runFn = nil }()
+
+		ev := github.FollowUpEvent{
+			InstallationID: "inst-1", Repository: "o/r", Kind: "ci_fix",
+			ExternalID: "40:" + origHead, PRNumber: pr.Number, HeadSHA: origHead,
+			Context: "Check \"ci\" failure",
+		}
+		if err := intake.ReceiveFollowUp(ctx, githubConn, "ci-f4", ev); err != nil {
+			t.Fatal(err)
+		}
+		intake.RunDue(ctx) // first try hits ErrTransient and schedules backoff
+		db.Exec(`UPDATE jobs SET ready_at = now() WHERE kind = 'run_followup' AND status = 'pending'`)
+		drain()
+
+		if calls != 2 || lifecycle("f4") != "active" {
+			t.Fatalf("calls=%d lifecycle=%q; want 2 calls and active", calls, lifecycle("f4"))
+		}
+		var count int
+		db.QueryRow(`SELECT count(*) FROM attempts a JOIN workflows w ON w.id = a.workflow_id
+			JOIN resource_references r ON r.id = w.ticket_reference_id WHERE r.external_id = 'f4' AND a.kind = 'ci_fix'`).Scan(&count)
+		if count != 1 {
+			t.Fatalf("ci_fix attempt count = %d; want 1", count)
+		}
+	})
+
+	t.Run("follow-up budget stops with a visible blocker in Linear", func(t *testing.T) {
+		pr := openPR("f5")
+		for i := 1; i <= 4; i++ {
+			cur, _ := gh.pr("aier/f5")
+			agent.result = runner.Result{Patch: fmt.Sprintf("diff --git a/a.go b/a.go\n+try-%d\n", i), Summary: fmt.Sprintf("Try %d", i)}
+			ev := github.FollowUpEvent{
+				InstallationID: "inst-1", Repository: "o/r", Kind: "ci_fix",
+				ExternalID: fmt.Sprintf("50-%d:%s", i, cur.HeadSHA), PRNumber: pr.Number, HeadSHA: cur.HeadSHA,
+				Context: "Check \"ci\" failure",
+			}
+			if err := intake.ReceiveFollowUp(ctx, githubConn, fmt.Sprintf("ci-f5-%d", i), ev); err != nil {
+				t.Fatal(err)
+			}
+			drain()
+		}
+		if lifecycle("f5") != "suspended" || !strings.Contains(lin.replies["session-f5"], "attempt limit (3)") {
+			t.Fatalf("lifecycle=%q reply=%q; want suspended with budget blocker", lifecycle("f5"), lin.replies["session-f5"])
+		}
+	})
+
+	t.Run("privileged config edit routes to maintainer review before publishing", func(t *testing.T) {
+		pr := openPR("f6")
+		origHead := pr.HeadSHA
+		agent.result = runner.Result{Patch: "diff --git a/.github/actions/x/action.yml b/.github/actions/x/action.yml\n+name: x\n", Summary: "Edited action."}
+		ev := github.FollowUpEvent{
+			InstallationID: "inst-1", Repository: "o/r", Kind: "ci_fix",
+			ExternalID: "60:" + origHead, PRNumber: pr.Number, HeadSHA: origHead,
+			Context: "Check \"ci\" failure",
+		}
+		if err := intake.ReceiveFollowUp(ctx, githubConn, "ci-f6", ev); err != nil {
+			t.Fatal(err)
+		}
+		drain()
+		if updated, _ := gh.pr("aier/f6"); updated.HeadSHA != origHead {
+			t.Fatalf("privileged patch was pushed: head %s != %s", updated.HeadSHA, origHead)
+		}
+		if lifecycle("f6") != "suspended" || !strings.Contains(lin.replies["session-f6"], ".github/actions/x/action.yml") {
+			t.Fatalf("lifecycle=%q reply=%q; want suspended naming privileged file", lifecycle("f6"), lin.replies["session-f6"])
+		}
+	})
+}

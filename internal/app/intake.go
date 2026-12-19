@@ -219,6 +219,8 @@ func (a *Intake) run(ctx context.Context, job store.Job) error {
 		return a.plan(ctx, job, p)
 	case "run_attempt":
 		return a.attempt(ctx, job, p)
+	case "run_followup":
+		return a.followUp(ctx, job, p)
 	case "publish_change":
 		return a.publish(ctx, job, p)
 	case "watch_pull_request":

@@ -23,12 +23,15 @@ import (
 )
 
 type fakeAgent struct {
-	plan       runner.Plan
-	result     runner.Result
-	err        error
-	planPrompt string // the latest plan prompt
-	onRun      func(context.Context)
-	onPlan     func(context.Context)
+	plan           runner.Plan
+	result         runner.Result
+	reviewResult   runner.ReviewResult
+	err            error
+	planPrompt     string // the latest plan prompt
+	followUpPrompt string // the latest follow-up prompt
+	onRun          func(context.Context)
+	onPlan         func(context.Context)
+	runFn          func(context.Context, string, string) (runner.Result, error)
 }
 
 func (a *fakeAgent) Plan(ctx context.Context, _, prompt string) (runner.Plan, error) {
@@ -39,11 +42,20 @@ func (a *fakeAgent) Plan(ctx context.Context, _, prompt string) (runner.Plan, er
 	return a.plan, a.err
 }
 
-func (a *fakeAgent) Run(ctx context.Context, _, _ string) (runner.Result, error) {
+func (a *fakeAgent) Run(ctx context.Context, dir, prompt string) (runner.Result, error) {
+	a.followUpPrompt = prompt
+	if a.runFn != nil {
+		return a.runFn(ctx, dir, prompt)
+	}
 	if a.onRun != nil {
 		a.onRun(ctx)
 	}
 	return a.result, a.err
+}
+
+func (a *fakeAgent) RunReview(_ context.Context, _, prompt string) (runner.ReviewResult, error) {
+	a.followUpPrompt = prompt
+	return a.reviewResult, a.err
 }
 
 // fakeGitHub keeps branches and PRs in memory. Commits are a hash of their
@@ -51,16 +63,25 @@ func (a *fakeAgent) Run(ctx context.Context, _, _ string) (runner.Result, error)
 type fakeGitHub struct {
 	mu                 sync.Mutex
 	heads              map[string]string // checkout dir -> HEAD
+	parents            map[string]string // commit SHA -> parent SHA
 	branches           map[string]string // branch -> SHA
 	prs                map[int]*github.PullRequest
 	pushes             int
 	loseCreateResponse bool
 	onCreate           func() // runs after the PR exists, as if something happened meanwhile
 	lastBody           string
+	replies            map[int64][]string // commentID -> reply bodies
+	resolvedThreads    []string
 }
 
 func newFakeGitHub() *fakeGitHub {
-	return &fakeGitHub{heads: map[string]string{}, branches: map[string]string{}, prs: map[int]*github.PullRequest{}}
+	return &fakeGitHub{
+		heads:    map[string]string{},
+		parents:  map[string]string{},
+		branches: map[string]string{},
+		prs:      map[int]*github.PullRequest{},
+		replies:  map[int64][]string{},
+	}
 }
 
 func (g *fakeGitHub) Checkout(_ context.Context, _, dir, ref string) (string, error) {
@@ -76,18 +97,28 @@ func (g *fakeGitHub) Checkout(_ context.Context, _, dir, ref string) (string, er
 func (g *fakeGitHub) Commit(_ context.Context, dir, patch, message string, at time.Time) (string, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	sum := sha256.Sum256([]byte(g.heads[dir] + patch + message + at.UTC().String()))
-	g.heads[dir] = hex.EncodeToString(sum[:8])
-	return g.heads[dir], nil
+	parent := g.heads[dir]
+	sum := sha256.Sum256([]byte(parent + patch + message + at.UTC().String()))
+	sha := hex.EncodeToString(sum[:8])
+	g.parents[sha] = parent
+	g.heads[dir] = sha
+	return sha, nil
 }
 
 func (g *fakeGitHub) Push(_ context.Context, dir, branch string) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if sha, ok := g.branches[branch]; ok && sha != g.heads[dir] {
+	head := g.heads[dir]
+	if sha, ok := g.branches[branch]; ok && sha != head && g.parents[head] != sha {
 		return errors.New("rejected: non-fast-forward")
 	}
-	g.branches[branch] = g.heads[dir]
+	g.branches[branch] = head
+	for _, pr := range g.prs {
+		if pr.URL == "https://github.com/o/r/pull/"+branch && pr.State == "open" && pr.HeadSHA != head {
+			pr.HeadSHA = head
+			pr.AutoMerge = false
+		}
+	}
 	g.pushes++
 	return nil
 }
@@ -159,6 +190,24 @@ func (g *fakeGitHub) DisableAutoMerge(_ context.Context, nodeID string) error {
 }
 
 func (g *fakeGitHub) Merge(context.Context, string, int, string) error { return errors.New("not used") }
+
+func (g *fakeGitHub) ReplyToReviewComment(_ context.Context, _ string, _ int, replyToID int64, body string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.replies[replyToID] = append(g.replies[replyToID], body)
+	return nil
+}
+
+func (g *fakeGitHub) FindReviewThread(_ context.Context, _ string, _ int, commentID int64) (string, bool, error) {
+	return fmt.Sprintf("PRRT_%d", commentID), true, nil
+}
+
+func (g *fakeGitHub) ResolveReviewThread(_ context.Context, threadID string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.resolvedThreads = append(g.resolvedThreads, threadID)
+	return nil
+}
 
 // merge is GitHub merging the PR once checks pass.
 func (g *fakeGitHub) merge(branch string) github.PullRequest {

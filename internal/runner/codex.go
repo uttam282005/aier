@@ -133,8 +133,10 @@ Rules:
 - Make the smallest change that fully resolves the ticket, following the code's existing style.
 - Find the checks CI runs (see .github/workflows) and make sure the ones affected by your change pass.
 - Do not change files under .github/workflows.
-- Do not commit, push, or create branches. Leave your changes in the working tree.
+- Do not commit, push, or create branches. Leave your changes in the working tree; aier commits them
+  and opens the pull request, so a ticket that asks for a pull request is asking for this change.
 - If the ticket is unclear or cannot be done in this repository, change nothing and explain why.
-- End with a short summary for the pull request: what changed, why, and which checks you ran.`,
+- End with a short summary for the pull request: what changed, why, and which checks you ran.
+  Name files by their path from the repository root, not by an absolute path.`,
 		identifier, title, strings.TrimSpace(description))
 }

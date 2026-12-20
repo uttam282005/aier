@@ -55,30 +55,45 @@ func (c Client) activity(ctx context.Context, sessionID, kind, body string) erro
 // Posted reports whether one of the session's agent activities contains
 // marker, so a retry after a lost response does not post it twice.
 func (c Client) Posted(ctx context.Context, sessionID, marker string) (bool, error) {
-	var out struct {
-		AgentSession struct {
-			Activities struct {
-				Edges []struct {
-					Node struct {
-						Content struct{ Body string }
+	var after *string
+	for {
+		var out struct {
+			AgentSession struct {
+				Activities struct {
+					Edges []struct {
+						Node struct {
+							Content struct{ Body string }
+						}
 					}
+					PageInfo struct {
+						HasNextPage bool   `json:"hasNextPage"`
+						EndCursor   string `json:"endCursor"`
+					} `json:"pageInfo"`
 				}
-			}
-		} `json:"agentSession"`
-	}
-	// shortcut: reads the first 100 activities, enough for one pilot session.
-	err := c.do(ctx, `query($id: String!) { agentSession(id: $id) { activities(first: 100) { edges { node {
-		content { ... on AgentActivityThoughtContent { body } ... on AgentActivityResponseContent { body } } } } } } }`,
-		map[string]any{"id": sessionID}, &out)
-	if err != nil {
-		return false, err
-	}
-	for _, e := range out.AgentSession.Activities.Edges {
-		if strings.Contains(e.Node.Content.Body, marker) {
-			return true, nil
+			} `json:"agentSession"`
 		}
+		vars := map[string]any{"id": sessionID}
+		if after != nil {
+			vars["after"] = *after
+		}
+		err := c.do(ctx, `query($id: String!, $after: String) { agentSession(id: $id) { activities(first: 100, after: $after) {
+			edges { node { content { ... on AgentActivityThoughtContent { body } ... on AgentActivityResponseContent { body } } } }
+			pageInfo { hasNextPage endCursor } } } }`,
+			vars, &out)
+		if err != nil {
+			return false, err
+		}
+		for _, e := range out.AgentSession.Activities.Edges {
+			if strings.Contains(e.Node.Content.Body, marker) {
+				return true, nil
+			}
+		}
+		if !out.AgentSession.Activities.PageInfo.HasNextPage || out.AgentSession.Activities.PageInfo.EndCursor == "" {
+			return false, nil
+		}
+		cursor := out.AgentSession.Activities.PageInfo.EndCursor
+		after = &cursor
 	}
-	return false, nil
 }
 
 // Issue is the ticket context a coding attempt needs.

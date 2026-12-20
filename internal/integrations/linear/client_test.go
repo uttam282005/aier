@@ -106,6 +106,32 @@ func TestPosted(t *testing.T) {
 			t.Errorf("Posted(%s) = %t, %v; want %t", tc.reply, got, err, tc.want)
 		}
 	}
+
+	// Verify cursor pagination across multiple pages.
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Variables struct {
+				After *string `json:"after"`
+			} `json:"variables"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		calls++
+		if req.Variables.After == nil {
+			io.WriteString(w, `{"data":{"agentSession":{"activities":{"edges":[{"node":{"content":{"body":"first page"}}}],"pageInfo":{"hasNextPage":true,"endCursor":"c1"}}}}}`)
+			return
+		}
+		if *req.Variables.After != "c1" {
+			t.Errorf("unexpected cursor %q", *req.Variables.After)
+		}
+		io.WriteString(w, `{"data":{"agentSession":{"activities":{"edges":[{"node":{"content":{"body":"Merged https://github.com/o/r/pull/9"}}}],"pageInfo":{"hasNextPage":false,"endCursor":""}}}}}`)
+	}))
+	defer srv.Close()
+	c := linear.Client{Token: "tok", Endpoint: srv.URL, HTTP: srv.Client()}
+	got, err := c.Posted(context.Background(), "s", "pull/9")
+	if err != nil || !got || calls != 2 {
+		t.Fatalf("paginated Posted = %t, %v (calls=%d); want true, nil, 2", got, err, calls)
+	}
 }
 
 func TestMoveIssue(t *testing.T) {

@@ -71,19 +71,23 @@ func TestApp(t *testing.T) {
 	}
 	ctx := context.Background()
 	open := `{"number":3,"node_id":"PR_3","html_url":"https://github.com/o/r/pull/3","state":"open","merged_at":null,
-		"merge_commit_sha":"test-merge","auto_merge":null,"head":{"sha":"abc"}}`
+		"merge_commit_sha":"test-merge","auto_merge":null,"mergeable_state":"behind","head":{"sha":"abc"}}`
 	merged := `{"number":3,"node_id":"PR_3","state":"closed","merged_at":"2026-12-18T00:00:00Z",
 		"merge_commit_sha":"m1","auto_merge":{"merge_method":"squash"},"head":{"sha":"abc"}}`
 	app, tokens := fakeGitHub(t, key, map[string]string{
 		"GET /repos/o/r/pulls?head=o%3Aaier%2FAIR-2&state=all": "[" + open + "]",
 		"GET /repos/o/r/pulls?head=o%3Anone&state=all":         "[]",
 		"GET /repos/o/r/pulls/3":                               merged,
+		"PUT /repos/o/r/pulls/3/update-branch":                 `{"message":"Updating pull request branch."}`,
 		"POST /graphql":                                        `{"errors":[{"message":"Pull request is in clean status"}]}`,
 	})
 
 	pr, found, err := app.FindPullRequest(ctx, "o/r", "aier/AIR-2")
-	if err != nil || !found || pr.NodeID != "PR_3" || pr.HeadSHA != "abc" || pr.Merged || pr.MergeSHA != "" {
+	if err != nil || !found || pr.NodeID != "PR_3" || pr.HeadSHA != "abc" || pr.Merged || pr.MergeSHA != "" || pr.MergeableState != "behind" {
 		t.Fatalf("find open PR: %+v %t %v (an unmerged PR must not report GitHub's test merge SHA)", pr, found, err)
+	}
+	if err := app.UpdateBranch(ctx, "o/r", 3, "abc"); err != nil {
+		t.Fatalf("UpdateBranch: %v", err)
 	}
 	if _, found, err := app.FindPullRequest(ctx, "o/r", "none"); err != nil || found {
 		t.Fatalf("missing PR: found=%t err=%v", found, err)

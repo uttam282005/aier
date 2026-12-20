@@ -425,4 +425,44 @@ func TestFollowUpLoop(t *testing.T) {
 			t.Fatalf("requestedReviewers = %v; want [alice bob]", gh.requestedReviewers)
 		}
 	})
+
+	t.Run("auto-updates behind PR branch during watch", func(t *testing.T) {
+		pr := openPR("f10")
+		gh.mu.Lock()
+		gh.updatedBranches = nil
+		gh.prs[pr.Number].MergeableState = "behind"
+		gh.mu.Unlock()
+
+		var jobID string
+		if err := db.QueryRowContext(ctx, `UPDATE jobs SET ready_at = now()
+			WHERE kind = 'watch_pull_request' AND status = 'pending'
+			  AND workflow_id = (SELECT workflow_id FROM changes WHERE pr_number = $1)
+			RETURNING id`, pr.Number).Scan(&jobID); err != nil {
+			t.Fatal(err)
+		}
+		intake.RunJob(jobID)
+
+		gh.mu.Lock()
+		got := slices.Clone(gh.updatedBranches)
+		gh.prs[pr.Number].MergeableState = "clean"
+		gh.updatedBranches = nil
+		gh.mu.Unlock()
+
+		want := []string{fmt.Sprintf("%d:%s", pr.Number, pr.HeadSHA)}
+		if !slices.Equal(got, want) {
+			t.Fatalf("updatedBranches = %v; want %v", got, want)
+		}
+
+		// Clean branch must not call UpdateBranch.
+		if _, err := db.ExecContext(ctx, `UPDATE jobs SET ready_at = now() WHERE id = $1`, jobID); err != nil {
+			t.Fatal(err)
+		}
+		intake.RunJob(jobID)
+		gh.mu.Lock()
+		after := slices.Clone(gh.updatedBranches)
+		gh.mu.Unlock()
+		if len(after) != 0 {
+			t.Fatalf("updatedBranches on clean PR = %v; want empty", after)
+		}
+	})
 }

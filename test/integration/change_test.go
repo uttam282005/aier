@@ -75,6 +75,7 @@ type fakeGitHub struct {
 	resolvedThreads    []string
 	reviewStatus       github.ReviewStatus
 	requestedReviewers []string
+	updatedBranches    []string
 }
 
 func newFakeGitHub() *fakeGitHub {
@@ -165,6 +166,13 @@ func (g *fakeGitHub) GetPullRequest(_ context.Context, _ string, number int) (gi
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return *g.prs[number], nil
+}
+
+func (g *fakeGitHub) UpdateBranch(_ context.Context, _ string, number int, expectedHeadSHA string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.updatedBranches = append(g.updatedBranches, fmt.Sprintf("%d:%s", number, expectedHeadSHA))
+	return nil
 }
 
 func (g *fakeGitHub) EnableAutoMerge(_ context.Context, nodeID, headSHA string) error {

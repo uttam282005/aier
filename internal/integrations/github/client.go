@@ -104,32 +104,34 @@ func (a *App) Token(ctx context.Context) (string, error) {
 
 // PullRequest is the state the workflow reads from a PR.
 type PullRequest struct {
-	Number    int
-	NodeID    string // GraphQL ID, needed for auto-merge
-	URL       string
-	State     string // open or closed
-	Merged    bool
-	HeadSHA   string
-	MergeSHA  string
-	AutoMerge bool
+	Number         int
+	NodeID         string // GraphQL ID, needed for auto-merge
+	URL            string
+	State          string // open or closed
+	Merged         bool
+	HeadSHA        string
+	MergeSHA       string
+	AutoMerge      bool
+	MergeableState string // e.g. "behind", "clean", "blocked", "dirty"
 }
 
 type restPR struct {
-	Number    int       `json:"number"`
-	NodeID    string    `json:"node_id"`
-	HTMLURL   string    `json:"html_url"`
-	State     string    `json:"state"`
-	MergedAt  *string   `json:"merged_at"`
-	MergeSHA  string    `json:"merge_commit_sha"`
-	AutoMerge *struct{} `json:"auto_merge"`
-	Head      struct {
+	Number         int       `json:"number"`
+	NodeID         string    `json:"node_id"`
+	HTMLURL        string    `json:"html_url"`
+	State          string    `json:"state"`
+	MergedAt       *string   `json:"merged_at"`
+	MergeSHA       string    `json:"merge_commit_sha"`
+	AutoMerge      *struct{} `json:"auto_merge"`
+	MergeableState string    `json:"mergeable_state"`
+	Head           struct {
 		SHA string `json:"sha"`
 	} `json:"head"`
 }
 
 func (p restPR) normalize() PullRequest {
 	pr := PullRequest{Number: p.Number, NodeID: p.NodeID, URL: p.HTMLURL, State: p.State,
-		Merged: p.MergedAt != nil, HeadSHA: p.Head.SHA, AutoMerge: p.AutoMerge != nil}
+		Merged: p.MergedAt != nil, HeadSHA: p.Head.SHA, AutoMerge: p.AutoMerge != nil, MergeableState: p.MergeableState}
 	if pr.Merged {
 		pr.MergeSHA = p.MergeSHA // before merge GitHub fills this with a test merge
 	}
@@ -171,6 +173,17 @@ func (a *App) GetPullRequest(ctx context.Context, repo string, number int) (Pull
 	var out restPR
 	err := a.rest(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/pulls/%d", repo, number), nil, &out)
 	return out.normalize(), err
+}
+
+// UpdateBranch asks GitHub to merge the latest base branch into the PR head
+// when it is behind under a strict up-to-date branch protection rule.
+func (a *App) UpdateBranch(ctx context.Context, repo string, number int, expectedHeadSHA string) error {
+	var body any
+	if expectedHeadSHA != "" {
+		body = map[string]string{"expected_head_sha": expectedHeadSHA}
+	}
+	var out struct{}
+	return a.rest(ctx, http.MethodPut, fmt.Sprintf("/repos/%s/pulls/%d/update-branch", repo, number), body, &out)
 }
 
 // DefaultBranch returns the branch PRs merge into.

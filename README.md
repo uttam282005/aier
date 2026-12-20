@@ -24,9 +24,9 @@ flowchart LR
 
 - **Durable intake:** Verifies Linear/GitHub signatures, deduplicates deliveries in PostgreSQL, acknowledges Linear sessions within 10 seconds, and uses leased jobs (`FOR UPDATE SKIP LOCKED`) with retries and crash recovery.
 - **Plan before coding:** Codex reads the codebase first and posts intended behavior and acceptance criteria, asks clarifying questions, proposes a smaller scope, or hands back multi-repo/incident tickets.
-- **Isolated execution:** Coding runs in a Docker container with only the checkout and model credential — GitHub App tokens and database credentials never enter the container.
-- **Safe merging:** Commits are deterministic and pushed non-force. GitHub auto-merge is pinned to the verified head SHA (`expectedHeadOid`), so an outside push never merges on stale checks.
-- **CI & review loop:** Failed checks (`check_run`) and non-bot inline review comments (`pull_request_review_comment`) schedule bounded follow-up fixes (up to 3) with persisted handoffs. Routine comments reply and resolve the thread; sign-off questions and escalations leave the thread open. Edits to privileged CI/build files stop for maintainer review before publishing.
+- **Isolated execution:** Coding runs in a hardened Docker container (`--cap-drop ALL`, `--security-opt no-new-privileges`) with only the checkout and model credential — GitHub App tokens and database credentials never enter the container.
+- **Safe merging:** Commits are deterministic and pushed non-force. GitHub auto-merge is pinned to the verified head SHA (`expectedHeadOid`), so an outside push never merges on stale checks. When a PR falls behind under a strict up-to-date branch protection rule, the watcher updates the branch automatically.
+- **CI & review loop:** Failed checks (`check_run`), top-level reviews (`pull_request_review`), and non-bot inline review comments (`pull_request_review_comment`) schedule bounded follow-up fixes (up to 3) with persisted handoffs. Routine comments reply and resolve the thread; sign-off questions and escalations leave the thread open. Once all review threads are resolved and GitHub still requires an approval, `aier` requests re-review from the involved human reviewers. Edits to privileged CI/build files stop for maintainer review before publishing.
 - **Pause, resume, and cancel:** Control individual tickets (via CLI or Linear's Stop button) or an entire installation. Pausing clears the lease, disables auto-merge on open PRs, and cancels any running coding container promptly.
 
 ## Status
@@ -48,15 +48,15 @@ flowchart LR
 Requires Go 1.22+. The default suite needs no external accounts; PostgreSQL integration tests run when `AIER_TEST_DATABASE_URL` is set.
 
 ```sh
-go build -o /tmp/aier ./cmd/aier
-/tmp/aier --help
-go test -race ./...
+make build        # outputs bin/aier
+./bin/aier --help
+make check        # fmt-check, vet, and go test -race -count=1 ./...
 ```
 
 ### Run the service
 
 ```sh
-docker build -t aier-runner:dev deploy/runner
+make runner    # docker build -t aier-runner:dev deploy/runner
 
 aier migrate   # apply embedded, checksummed SQL migrations
 aier serve     # HTTP webhook receiver (default :8080; /healthz, /readyz)
@@ -95,7 +95,9 @@ aier worker    # background job processor and container runner
 | `AIER_GITHUB_REPOSITORY` | `serve`, `worker`, ticket control | — | Pilot repo (`owner/name`) |
 | `AIER_GITHUB_WEBHOOK_SECRET` | `serve` | — | GitHub App webhook secret |
 | `AIER_RUNNER_IMAGE` | `worker` | `aier-runner:dev` | Container image for coding attempts |
-| `AIER_CODEX_AUTH_FILE` | `worker` | `~/.codex/auth.json` | Copied per attempt into the container |
+| `OPENAI_API_KEY` | Optional (recommended) | — | Passed to runner containers via env (never argv or `auth.json`) to avoid rotating OAuth tokens |
+| `AIER_RUNNER_NETWORK` | Optional | — | Docker network name for egress-restricted runner containers |
+| `AIER_CODEX_AUTH_FILE` | `worker` | `~/.codex/auth.json` | Fallback credential copied per attempt when `OPENAI_API_KEY` is unset |
 
 ### Provider setup
 

@@ -134,3 +134,15 @@ func TestMoveIssue(t *testing.T) {
 		srv.Close()
 	}
 }
+
+func TestReadActivityActor(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"data":{"agentActivity":{"user":{"id":"u-42"}}}}`)
+	}))
+	defer srv.Close()
+	c := linear.Client{Token: "tok", Endpoint: srv.URL, HTTP: srv.Client()}
+	id, err := c.ReadActivityActor(context.Background(), "act-1")
+	if err != nil || id != "u-42" {
+		t.Fatalf("ReadActivityActor = %q, %v; want u-42, nil", id, err)
+	}
+}

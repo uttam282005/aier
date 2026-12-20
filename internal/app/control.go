@@ -119,6 +119,13 @@ func shortSHA(sha string) string {
 const unauthorizedCommandReply = "You are not authorized to run control commands on this connection. No change was made."
 
 func (a *Intake) handleCommand(ctx context.Context, job store.Job, p store.SessionParams, cmd Command) error {
+	if p.ActorID == "" && p.ActivityID != "" {
+		actorID, err := a.Linear.ReadActivityActor(ctx, p.ActivityID)
+		if err != nil {
+			return err
+		}
+		p.ActorID = actorID
+	}
 	allowed, err := a.Store.ActorAuthorized(ctx, p.ConnectionID, p.ActorID)
 	if err != nil {
 		return err

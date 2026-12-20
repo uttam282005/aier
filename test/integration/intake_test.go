@@ -28,6 +28,7 @@ type fakeLinear struct {
 	delegations     map[string]linear.Delegation
 	states          map[string]string // issue -> state type
 	events          []string          // responses and state moves, in order
+	activityActors  map[string]string // activityID -> userID for ReadActivityActor
 	ackErr          error
 	loseAckResponse bool
 }
@@ -95,6 +96,12 @@ func (f *fakeLinear) ReadDelegation(_ context.Context, issueID string) (linear.D
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.delegations[issueID], nil
+}
+
+func (f *fakeLinear) ReadActivityActor(_ context.Context, activityID string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.activityActors[activityID], nil
 }
 
 func (f *fakeLinear) postCount() int {

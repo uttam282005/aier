@@ -63,6 +63,7 @@ type SessionParams struct {
 	TriggerID    string `json:"trigger_id,omitempty"`    // followup_events.id for CI/review fixes
 	DeliveryID   string `json:"delivery_id,omitempty"`   // source delivery for control/approval audit
 	ActorID      string `json:"actor_id,omitempty"`      // Linear actor ID for control command auth
+	ActivityID   string `json:"activity_id,omitempty"`   // agentActivity.id for authoritative actor lookup
 	Body         string `json:"body,omitempty"`          // prompted message body
 	SuspensionID string `json:"suspension_id,omitempty"` // suspension ID for pause/takeover reports
 }
@@ -134,6 +135,7 @@ func (s Store) ReceiveSessionPrompted(ctx context.Context, connectionID, deliver
 		Stop:         e.Signal == linear.Stop,
 		DeliveryID:   deliveryID,
 		ActorID:      e.ActorID,
+		ActivityID:   e.ActivityID,
 		Body:         e.Body,
 	}
 	if p.Stop && workflowID != nil {

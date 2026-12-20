@@ -31,6 +31,7 @@ type Linear interface {
 	Think(ctx context.Context, sessionID, body string) error
 	Respond(ctx context.Context, sessionID, body string) error
 	ReadDelegation(ctx context.Context, issueID string) (linear.Delegation, error)
+	ReadActivityActor(ctx context.Context, activityID string) (string, error)
 	ReadIssue(ctx context.Context, issueID string) (linear.Issue, error)
 	MoveIssue(ctx context.Context, issueID, stateType string) error
 }

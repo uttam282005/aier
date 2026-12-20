@@ -55,8 +55,8 @@ const (
 type SessionEvent struct {
 	Action, OrganizationID, SessionID string
 	IssueID                           string // created only
-	Body, Signal                      string // prompted only
-	ActorID                           string // actor.id from agentActivity or top-level fallback
+	ActivityID, Body, Signal          string // prompted only
+	ActorID                           string // user/actor ID from agentActivity or top-level fallback
 }
 
 // ParseSessionEvent returns ok=false for other events and for created
@@ -76,8 +76,13 @@ func ParseSessionEvent(raw []byte) (e SessionEvent, ok bool, err error) {
 			} `json:"issue"`
 		} `json:"agentSession"`
 		AgentActivity struct {
+			ID     string `json:"id"`
 			Signal string `json:"signal"`
-			Actor  *struct {
+			UserID string `json:"userId"`
+			User   *struct {
+				ID string `json:"id"`
+			} `json:"user"`
+			Actor *struct {
 				ID string `json:"id"`
 			} `json:"actor"`
 			Content struct {
@@ -92,9 +97,14 @@ func ParseSessionEvent(raw []byte) (e SessionEvent, ok bool, err error) {
 		return e, false, nil
 	}
 	e = SessionEvent{Action: event.Action, OrganizationID: event.OrganizationID, SessionID: event.AgentSession.ID}
-	if event.AgentActivity.Actor != nil && event.AgentActivity.Actor.ID != "" {
+	switch {
+	case event.AgentActivity.UserID != "":
+		e.ActorID = event.AgentActivity.UserID
+	case event.AgentActivity.User != nil && event.AgentActivity.User.ID != "":
+		e.ActorID = event.AgentActivity.User.ID
+	case event.AgentActivity.Actor != nil && event.AgentActivity.Actor.ID != "":
 		e.ActorID = event.AgentActivity.Actor.ID
-	} else if event.Actor != nil && event.Actor.ID != "" {
+	case event.Actor != nil && event.Actor.ID != "":
 		e.ActorID = event.Actor.ID
 	}
 	switch {
@@ -104,7 +114,7 @@ func ParseSessionEvent(raw []byte) (e SessionEvent, ok bool, err error) {
 			return SessionEvent{}, false, errors.New("incomplete Linear agent session")
 		}
 	case event.Action == Prompted:
-		e.Body, e.Signal = event.AgentActivity.Content.Body, event.AgentActivity.Signal
+		e.ActivityID, e.Body, e.Signal = event.AgentActivity.ID, event.AgentActivity.Content.Body, event.AgentActivity.Signal
 	default:
 		return SessionEvent{}, false, nil
 	}

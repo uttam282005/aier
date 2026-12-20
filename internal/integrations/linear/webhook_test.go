@@ -95,6 +95,10 @@ func TestParseSessionEvent(t *testing.T) {
 	if _, ok, err := linear.ParseSessionEvent([]byte(noAppUser)); !ok || err != nil {
 		t.Fatalf("created session without appUserId = %t, %v; want accepted", ok, err)
 	}
+	userIDPayload := `{"type":"AgentSessionEvent","action":"prompted","organizationId":"o","agentSession":{"id":"s"},"agentActivity":{"id":"act-1","userId":"u-99","content":{"body":"pause"}}}`
+	if got, ok, err := linear.ParseSessionEvent([]byte(userIDPayload)); !ok || err != nil || got.ActivityID != "act-1" || got.ActorID != "u-99" {
+		t.Fatalf("userId payload = %+v, %t, %v; want ActivityID=act-1 ActorID=u-99", got, ok, err)
+	}
 	ts := strconv.Itoa(fixtureTime)
 	for _, tc := range []struct {
 		name, body string

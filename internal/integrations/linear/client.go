@@ -150,6 +150,25 @@ type Delegation struct {
 // Delegated reports whether the issue is delegated to this app.
 func (d Delegation) Delegated() bool { return d.DelegateID != "" && d.DelegateID == d.AppID }
 
+// ReadActivityActor fetches the Linear user ID who created an agent activity.
+// Linear's prompted webhook omits actor on some events, so control commands can
+// verify the sender authoritatively against the API.
+func (c Client) ReadActivityActor(ctx context.Context, activityID string) (string, error) {
+	var out struct {
+		AgentActivity struct {
+			User *struct{ ID string }
+		} `json:"agentActivity"`
+	}
+	if err := c.do(ctx, `query($id: String!) { agentActivity(id: $id) { user { id } } }`,
+		map[string]any{"id": activityID}, &out); err != nil {
+		return "", err
+	}
+	if out.AgentActivity.User == nil {
+		return "", nil
+	}
+	return out.AgentActivity.User.ID, nil
+}
+
 // ReadDelegation fetches the app's own user ID (viewer) and the issue's delegate and project.
 func (c Client) ReadDelegation(ctx context.Context, issueID string) (Delegation, error) {
 	var out struct {

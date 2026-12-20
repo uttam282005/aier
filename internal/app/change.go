@@ -431,7 +431,7 @@ func (a *Intake) halt(ctx context.Context, job store.Job, p store.SessionParams,
 		}
 		if job.Kind == "pause_change" {
 			if susID != "" {
-				msg += fmt.Sprintf(" Resume with `resume %s` (or `aier resume %s`).", susID, issue.Identifier)
+				msg += fmt.Sprintf(" Resume with `resume %s` (CLI: `aier resume %s`).", susID, issue.Identifier)
 			} else {
 				msg += " Resume with `aier resume " + issue.Identifier + "`."
 			}
@@ -446,19 +446,20 @@ func (a *Intake) halt(ctx context.Context, job store.Job, p store.SessionParams,
 	return a.Store.CompleteControl(ctx, job)
 }
 
-// resumeNote posts a progress thought so the session reflects that work resumed
-// and stays active while the follow-up job runs.
+// resumeNote posts a resume update. When a PR already exists, it uses a
+// response so Linear ends the turn instead of staying stuck on a thought
+// spinner while waiting for checks/reviews.
 func (a *Intake) resumeNote(ctx context.Context, job store.Job, p store.SessionParams) error {
 	_, changed, err := a.Store.WorkflowState(ctx, job.WorkflowID)
 	if err != nil {
 		return err
 	}
-	msg := "Resumed. Planning the change."
+	post, msg := a.Linear.Think, "Resumed. Planning the change."
 	if changed {
-		msg = "Resumed. Re-checking the pull request."
+		post, msg = a.Linear.Respond, "Resumed. Re-checking the pull request."
 	}
 	// shortcut: a lost response can repeat the note on retry; it is rare and harmless.
-	if err := a.Linear.Think(ctx, p.SessionID, msg); err != nil {
+	if err := post(ctx, p.SessionID, msg); err != nil {
 		return err
 	}
 	return a.Store.CompleteControl(ctx, job)

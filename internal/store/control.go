@@ -20,9 +20,11 @@ var controls = map[string]struct {
 	from []string
 	to   string
 }{
-	"pause":  {[]string{"active"}, "paused"},
-	"resume": {[]string{"paused"}, "active"},
-	"cancel": {[]string{"active", "paused", "suspended"}, "cancelled"},
+	"pause":    {[]string{"active"}, "paused"},
+	"resume":   {[]string{"paused"}, "active"},
+	"takeover": {[]string{"active", "paused", "suspended"}, "takeover"},
+	"handback": {[]string{"takeover"}, "active"},
+	"cancel":   {[]string{"active", "paused", "takeover", "suspended"}, "cancelled"},
 	// replan restarts a stopped ticket that has no change yet, after a reply or a new delegation.
 	"replan": {[]string{"suspended", "redirected"}, "active"},
 }
@@ -56,29 +58,51 @@ func (s Store) Control(ctx context.Context, issueID, action string) (jobID strin
 // schedules its report (in sessionID if given, otherwise the latest session);
 // a resume or replan schedules the next step from what already exists.
 func control(ctx context.Context, tx *sql.Tx, workflowID, action, sessionID string) (jobID string, err error) {
+	return controlWithMeta(ctx, tx, workflowID, action, sessionID, "", "")
+}
+
+func controlWithMeta(ctx context.Context, tx *sql.Tx, workflowID, action, sessionID, actorID, deliveryID string) (jobID string, err error) {
 	c, ok := controls[action]
 	if !ok {
 		return "", fmt.Errorf("unknown control action %q", action)
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE workflows SET lifecycle = $2, control_version = control_version + 1,
+	var controlVersion int64
+	err = tx.QueryRowContext(ctx, `UPDATE workflows SET lifecycle = $2, control_version = control_version + 1,
 		updated_at = now() WHERE id = $1 AND lifecycle = ANY ($3)
-		  AND NOT ($4 AND EXISTS (SELECT 1 FROM changes WHERE workflow_id = $1))`,
-		workflowID, c.to, pq.Array(c.from), action == "replan")
-	if err != nil {
-		return "", err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
+		  AND NOT ($4 AND EXISTS (SELECT 1 FROM changes WHERE workflow_id = $1))
+		RETURNING control_version`,
+		workflowID, c.to, pq.Array(c.from), action == "replan").Scan(&controlVersion)
+	if errors.Is(err, sql.ErrNoRows) {
 		var lifecycle string
 		if err := tx.QueryRowContext(ctx, `SELECT lifecycle FROM workflows WHERE id = $1`, workflowID).Scan(&lifecycle); err != nil {
 			return "", err
 		}
 		return "", fmt.Errorf("%w: it is %s or already has a change", ErrNotControllable, lifecycle)
 	}
+	if err != nil {
+		return "", err
+	}
+	var suspensionID string
+	switch action {
+	case "pause", "takeover":
+		if _, err := tx.ExecContext(ctx, `UPDATE suspensions SET active = false WHERE workflow_id = $1 AND active`, workflowID); err != nil {
+			return "", err
+		}
+		if err := tx.QueryRowContext(ctx, `INSERT INTO suspensions (workflow_id, kind, control_version, active, created_by, source_delivery_id)
+			VALUES ($1, $2, $3, true, $4, $5) RETURNING id`,
+			workflowID, action, controlVersion, actorID, deliveryID).Scan(&suspensionID); err != nil {
+			return "", err
+		}
+	case "resume", "handback", "cancel":
+		if _, err := tx.ExecContext(ctx, `UPDATE suspensions SET active = false WHERE workflow_id = $1 AND active`, workflowID); err != nil {
+			return "", err
+		}
+	}
 	// Clearing the lease makes a running job's next store call fail with ErrLeaseLost.
 	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET status = 'done', result = 'superseded',
 		lease_token = NULL, lease_expires_at = NULL
 		WHERE workflow_id = $1 AND status = 'pending'
-		  AND kind IN ('plan_change', 'run_attempt', 'run_followup', 'publish_change', 'watch_pull_request', 'complete_change', 'pause_change', 'resume_change')`, workflowID); err != nil {
+		  AND kind IN ('plan_change', 'run_attempt', 'run_followup', 'publish_change', 'watch_pull_request', 'complete_change', 'pause_change', 'takeover_change', 'resume_change')`, workflowID); err != nil {
 		return "", err
 	}
 	p, err := sessionParams(ctx, tx, workflowID)
@@ -88,7 +112,10 @@ func control(ctx context.Context, tx *sql.Tx, workflowID, action, sessionID stri
 	if sessionID != "" {
 		p.SessionID = sessionID
 	}
-	if action == "pause" || action == "cancel" {
+	if suspensionID != "" {
+		p.SuspensionID = suspensionID
+	}
+	if action == "pause" || action == "cancel" || action == "takeover" {
 		return schedule(ctx, tx, &workflowID, action+"_change", action+"_change:"+workflowID, p, 40, 0)
 	}
 	var attemptID sql.NullString
@@ -102,7 +129,7 @@ func control(ctx context.Context, tx *sql.Tx, workflowID, action, sessionID stri
 	} else {
 		_, err = schedule(ctx, tx, &workflowID, "plan_change", "plan_change:"+workflowID, p, 10, 0)
 	}
-	if err != nil || action != "resume" {
+	if err != nil || (action != "resume" && action != "handback") {
 		return "", err
 	}
 	return schedule(ctx, tx, &workflowID, "resume_change", "resume_change:"+workflowID, p, 40, 0)

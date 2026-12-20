@@ -47,6 +47,7 @@ const (
 var delegationReplies = map[string]string{
 	"active":     "I'm already working on this issue. Updates go to the newest session.",
 	"paused":     "This issue is paused. An operator can resume it with `aier resume`.",
+	"takeover":   "A human has taken over this issue. Hand it back with `handback <suspension-id>`.",
 	"completed":  "This issue is already done.",
 	"cancelled":  "This issue was cancelled, so I won't work on it again.",
 	"suspended":  "I already made a change for this issue and stopped; see my earlier replies. I make one pull request per issue.",
@@ -229,6 +230,8 @@ func (a *Intake) run(ctx context.Context, job store.Job) error {
 		return a.completeChange(ctx, job, p)
 	case "pause_change":
 		return a.halt(ctx, job, p, "Paused")
+	case "takeover_change":
+		return a.halt(ctx, job, p, "Taken over")
 	case "cancel_change":
 		return a.halt(ctx, job, p, "Cancelled")
 	case "resume_change":
@@ -297,6 +300,11 @@ func (a *Intake) answer(ctx context.Context, job store.Job, p store.SessionParam
 	if job.Age > staleAfter {
 		a.Log.Warn("skipped stale answer", "job", job.ID, "age", job.Age)
 	} else {
+		if !p.Stop {
+			if cmd, ok := ParseCommand(p.Body); ok {
+				return a.handleCommand(ctx, job, p, cmd)
+			}
+		}
 		post, reply := a.Linear.Respond, followUpReply
 		switch {
 		case p.Stop:

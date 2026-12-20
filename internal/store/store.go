@@ -41,15 +41,30 @@ func (s Store) ProjectAllowed(ctx context.Context, connectionID, projectID strin
 	return allowed && projectID != "", err
 }
 
+// ActorAuthorized reports whether actorID is allowed to run Linear control
+// commands on the connection. Empty actorID or an empty allowlist fails closed.
+func (s Store) ActorAuthorized(ctx context.Context, connectionID, actorID string) (allowed bool, err error) {
+	if actorID == "" {
+		return false, nil
+	}
+	err = s.DB.QueryRowContext(ctx, `SELECT $2 = ANY (authorized_actor_ids) FROM integration_connections
+		WHERE id = $1`, connectionID, actorID).Scan(&allowed)
+	return allowed, err
+}
+
 // SessionParams identifies the session and issue a session job works on.
 type SessionParams struct {
 	ConnectionID string `json:"connection_id"`
 	SessionID    string `json:"session_id"`
 	IssueID      string `json:"issue_id"`
-	Stop         bool   `json:"stop,omitempty"`       // the follow-up was Linear's stop request
-	Replan       bool   `json:"replan,omitempty"`     // the follow-up restarted planning
-	AttemptID    string `json:"attempt_id,omitempty"` // current attempt for publish/watch keys
-	TriggerID    string `json:"trigger_id,omitempty"` // followup_events.id for CI/review fixes
+	Stop         bool   `json:"stop,omitempty"`          // the follow-up was Linear's stop request
+	Replan       bool   `json:"replan,omitempty"`        // the follow-up restarted planning
+	AttemptID    string `json:"attempt_id,omitempty"`    // current attempt for publish/watch keys
+	TriggerID    string `json:"trigger_id,omitempty"`    // followup_events.id for CI/review fixes
+	DeliveryID   string `json:"delivery_id,omitempty"`   // source delivery for control/approval audit
+	ActorID      string `json:"actor_id,omitempty"`      // Linear actor ID for control command auth
+	Body         string `json:"body,omitempty"`          // prompted message body
+	SuspensionID string `json:"suspension_id,omitempty"` // suspension ID for pause/takeover reports
 }
 
 // ReceiveSessionCreated records a delivery, the issue's workflow, the
@@ -109,20 +124,27 @@ func (s Store) ReceiveSessionPrompted(ctx context.Context, connectionID, deliver
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return "", err
 	}
-	body, _ := json.Marshal(map[string]string{"session_id": e.SessionID, "body": e.Body})
+	body, _ := json.Marshal(map[string]string{"session_id": e.SessionID, "body": e.Body, "actor_id": e.ActorID})
 	if first, err := recordDelivery(ctx, tx, connectionID, deliveryID, "linear.agent_session.prompted", workflowID, body); err != nil || !first {
 		return "", err
 	}
-	p := SessionParams{ConnectionID: connectionID, SessionID: e.SessionID, Stop: e.Signal == linear.Stop}
+	p := SessionParams{
+		ConnectionID: connectionID,
+		SessionID:    e.SessionID,
+		Stop:         e.Signal == linear.Stop,
+		DeliveryID:   deliveryID,
+		ActorID:      e.ActorID,
+		Body:         e.Body,
+	}
 	if p.Stop && workflowID != nil {
-		if jobID, err = control(ctx, tx, *workflowID, "pause", e.SessionID); err == nil {
+		if jobID, err = controlWithMeta(ctx, tx, *workflowID, "pause", e.SessionID, e.ActorID, deliveryID); err == nil {
 			return jobID, tx.Commit()
 		}
 		if !errors.Is(err, ErrNotControllable) {
 			return "", err
 		}
 		// Nothing is running; the answer says so.
-	} else if workflowID != nil {
+	} else if workflowID != nil && !looksLikeControlCommand(e.Body) {
 		// A reply to a stopped ticket with no change yet is the answer the plan waited for.
 		if _, err = control(ctx, tx, *workflowID, "replan", e.SessionID); err == nil {
 			p.Replan = true

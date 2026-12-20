@@ -19,20 +19,23 @@ import (
 	"github.com/uttam282005/aier/internal/ingress"
 	"github.com/uttam282005/aier/internal/integrations/github"
 	"github.com/uttam282005/aier/internal/integrations/linear"
+	"github.com/uttam282005/aier/internal/report"
 	"github.com/uttam282005/aier/internal/runner"
 	"github.com/uttam282005/aier/internal/store"
 	"github.com/uttam282005/aier/migrations"
 )
 
-const usage = `usage: aier migrate | serve | worker | pause|resume|cancel <issue> | pause-all|resume-all [installation-id]
+const usage = `usage: aier migrate | serve | worker | report | pause|resume|cancel <issue> | pause-all|resume-all [installation-id]
 
   migrate     apply database migrations (AIER_DATABASE_URL)
-  serve       receive webhooks (adds AIER_LINEAR_WEBHOOK_SECRET, AIER_GITHUB_WEBHOOK_SECRET,
+  serve       receive webhooks and expose /healthz, /readyz, /metrics
+              (adds AIER_LINEAR_WEBHOOK_SECRET, AIER_GITHUB_WEBHOOK_SECRET,
               optional AIER_LISTEN_ADDR, default :8080)
   worker      run due and abandoned jobs in concurrent fast/slow lanes (adds optional
               AIER_FAST_WORKERS, default 2, AIER_SLOW_WORKERS, default 2,
               AIER_RUNNER_IMAGE, default aier-runner:dev, and AIER_CODEX_AUTH_FILE,
               default ~/.codex/auth.json)
+  report      print pilot outcome summary for the first 20 delegated tickets (AIER_DATABASE_URL only)
   pause       stop a ticket's work and turn off auto-merge on its PR (issue: ENG-12 or its ID)
   resume      continue a paused ticket from its existing change, re-checking the PR head
   cancel      stop a ticket for good
@@ -59,7 +62,7 @@ func run(ctx context.Context, args []string) error {
 	}
 	control := len(args) == 2 && (args[0] == "pause" || args[0] == "resume" || args[0] == "cancel")
 	installControl := (len(args) == 1 || len(args) == 2) && (args[0] == "pause-all" || args[0] == "resume-all")
-	if !control && !installControl && (len(args) != 1 || (args[0] != "migrate" && args[0] != "serve" && args[0] != "worker")) {
+	if !control && !installControl && (len(args) != 1 || (args[0] != "migrate" && args[0] != "serve" && args[0] != "worker" && args[0] != "report")) {
 		return errors.New(usage)
 	}
 	db, err := openDB()
@@ -72,6 +75,14 @@ func run(ctx context.Context, args []string) error {
 			return err
 		}
 		fmt.Println("database migrations are up to date")
+		return nil
+	}
+	if args[0] == "report" {
+		outcomes, err := report.PilotReport(ctx, db, 20)
+		if err != nil {
+			return err
+		}
+		fmt.Print(report.FormatPilotSummary(outcomes))
 		return nil
 	}
 	if installControl {
@@ -228,6 +239,9 @@ func serve(ctx context.Context, db *sql.DB, intake *app.Intake, log *slog.Logger
 			http.Error(w, "database unavailable", http.StatusServiceUnavailable)
 		}
 	})
+	mux.Handle("GET /metrics", ingress.Metrics(func(ctx context.Context) (report.Metrics, error) {
+		return report.Snapshot(ctx, db)
+	}))
 	// Linear gives up after five seconds, so slow clients get no longer than that.
 	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second}
 

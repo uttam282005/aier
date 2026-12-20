@@ -120,7 +120,7 @@ const unauthorizedCommandReply = "You are not authorized to run control commands
 
 func (a *Intake) handleCommand(ctx context.Context, job store.Job, p store.SessionParams, cmd Command) error {
 	if p.ActorID == "" && p.ActivityID != "" {
-		actorID, err := a.Linear.ReadActivityActor(ctx, p.ActivityID)
+		actorID, err := a.linear(p.ConnectionID).ReadActivityActor(ctx, p.ActivityID)
 		if err != nil {
 			return err
 		}
@@ -223,7 +223,7 @@ func (a *Intake) handleApprove(ctx context.Context, job store.Job, p store.Sessi
 	if err != nil {
 		return err
 	}
-	if err := a.Linear.Respond(ctx, p.SessionID, fmt.Sprintf("Approved `%s` for %s at %s. Re-checking the pull request to enable merge.", appr.ID, pr.URL, shortSHA(pr.HeadSHA))); err != nil {
+	if err := a.linear(p.ConnectionID).Respond(ctx, p.SessionID, fmt.Sprintf("Approved `%s` for %s at %s. Re-checking the pull request to enable merge.", appr.ID, pr.URL, shortSHA(pr.HeadSHA))); err != nil {
 		return err
 	}
 	if publishJobID != "" {
@@ -263,12 +263,12 @@ func (a *Intake) checkApproval(ctx context.Context, job store.Job, p store.Sessi
 			return false, err
 		}
 	}
-	if posted, err := a.Linear.Posted(ctx, p.SessionID, appr.ID); err != nil {
+	if posted, err := a.linear(p.ConnectionID).Posted(ctx, p.SessionID, appr.ID); err != nil {
 		return false, err
 	} else if !posted {
 		msg := fmt.Sprintf("Approval required for %s (%s): %s\n\nHead SHA: `%s`\nApprove with `approve %s`.",
 			pr.URL, appr.RequestKind, appr.Reason, shortSHA(head), appr.ID)
-		if err := a.Linear.Respond(ctx, p.SessionID, msg); err != nil {
+		if err := a.linear(p.ConnectionID).Respond(ctx, p.SessionID, msg); err != nil {
 			return false, err
 		}
 	}
@@ -276,7 +276,7 @@ func (a *Intake) checkApproval(ctx context.Context, job store.Job, p store.Sessi
 }
 
 func (a *Intake) replyAndCompleteAnswer(ctx context.Context, job store.Job, p store.SessionParams, reply string) error {
-	if err := a.Linear.Respond(ctx, p.SessionID, reply); err != nil {
+	if err := a.linear(p.ConnectionID).Respond(ctx, p.SessionID, reply); err != nil {
 		return err
 	}
 	return a.Store.CompleteAnswer(ctx, job)

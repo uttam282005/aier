@@ -132,11 +132,25 @@ func (s Store) ReceivePullRequestMerged(ctx context.Context, connectionID, deliv
 	if workflowID != "" {
 		wf = &workflowID
 	}
-	if first, err := recordDelivery(ctx, tx, connectionID, deliveryID, "github.pull_request.merged", wf, nil); err != nil || !first || lifecycle != "active" {
+	if first, err := recordDelivery(ctx, tx, connectionID, deliveryID, "github.pull_request.merged", wf, nil); err != nil || !first {
 		if err == nil {
 			err = tx.Commit()
 		}
 		return "", err
+	}
+	// Wake sibling open PR watches in the same repository so strict
+	// up-to-date branches update immediately instead of waiting for poll interval.
+	if _, err := tx.ExecContext(ctx, `UPDATE jobs j SET ready_at = now()
+		FROM changes c
+		WHERE j.workflow_id = c.workflow_id
+		  AND j.kind = 'watch_pull_request'
+		  AND j.status = 'pending'
+		  AND c.repository = $1
+		  AND c.pr_number <> $2`, m.Repository, m.Number); err != nil {
+		return "", err
+	}
+	if lifecycle != "active" {
+		return "", tx.Commit()
 	}
 	p, err := sessionParams(ctx, tx, workflowID)
 	if err != nil {
@@ -161,6 +175,21 @@ func sessionParams(ctx context.Context, tx *sql.Tx, workflowID string) (p Sessio
 		return p, fmt.Errorf("find session for workflow: %w", err)
 	}
 	return p, nil
+}
+
+// SetIssueIdentifier stores the human-readable tracker key (e.g. AIR-15) for reporting.
+func (s Store) SetIssueIdentifier(ctx context.Context, workflowID, identifier string) error {
+	if identifier == "" {
+		return nil
+	}
+	_, err := s.DB.ExecContext(ctx, `UPDATE workflows SET issue_identifier = $2 WHERE id = $1 AND COALESCE(issue_identifier, '') <> $2`, workflowID, identifier)
+	return err
+}
+
+// MarkHumanCodeDetected flags that a non-agent commit was observed on the PR branch.
+func (s Store) MarkHumanCodeDetected(ctx context.Context, workflowID string) error {
+	_, err := s.DB.ExecContext(ctx, `UPDATE changes SET human_code_detected = true WHERE workflow_id = $1 AND NOT human_code_detected`, workflowID)
+	return err
 }
 
 // CompleteMerge records the merge and completes the workflow.

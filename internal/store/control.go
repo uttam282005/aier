@@ -32,14 +32,24 @@ var controls = map[string]struct {
 // Control pauses, resumes, or cancels the workflow of a Linear issue. It
 // returns the report job (pause, cancel, or resume), which the caller may run at once.
 func (s Store) Control(ctx context.Context, issueID, action string) (jobID string, err error) {
+	return s.ControlForConnection(ctx, "", issueID, action)
+}
+
+// ControlForConnection behaves like Control, scoped to connectionID when non-empty.
+func (s Store) ControlForConnection(ctx context.Context, connectionID, issueID, action string) (jobID string, err error) {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return "", err
 	}
 	defer tx.Rollback()
 	var workflowID string
-	err = tx.QueryRowContext(ctx, `SELECT w.id FROM workflows w JOIN resource_references r ON r.id = w.ticket_reference_id
-		WHERE r.resource_kind = 'issue' AND r.external_id = $1`, issueID).Scan(&workflowID)
+	if connectionID != "" {
+		err = tx.QueryRowContext(ctx, `SELECT w.id FROM workflows w JOIN resource_references r ON r.id = w.ticket_reference_id
+			WHERE r.connection_id = $1 AND r.resource_kind = 'issue' AND r.external_id = $2`, connectionID, issueID).Scan(&workflowID)
+	} else {
+		err = tx.QueryRowContext(ctx, `SELECT w.id FROM workflows w JOIN resource_references r ON r.id = w.ticket_reference_id
+			WHERE r.resource_kind = 'issue' AND r.external_id = $1`, issueID).Scan(&workflowID)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", fmt.Errorf("%w: aier has no workflow for this issue", ErrNotControllable)
 	}

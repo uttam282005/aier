@@ -101,6 +101,7 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	reg := &linear.ClientRegistry{Default: lc}
 	gh, repo, err := gitHubApp()
 	if err != nil {
 		return err
@@ -110,6 +111,7 @@ func run(ctx context.Context, args []string) error {
 	intake := &app.Intake{
 		Store:      store.Store{DB: db},
 		Linear:     lc,
+		LinearFor:  func(connectionID string) app.Linear { return reg.For(connectionID) },
 		GitHub:     gh,
 		Repository: repo,
 		Agent: runner.Codex{

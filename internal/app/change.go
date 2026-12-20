@@ -61,7 +61,7 @@ type Agent interface {
 // repoForIssue returns the GitHub repository mapped to the issue's Linear
 // project, falling back to the default Repository when unmapped.
 func (a *Intake) repoForIssue(ctx context.Context, p store.SessionParams) (string, error) {
-	d, err := a.Linear.ReadDelegation(ctx, p.IssueID)
+	d, err := a.linear(p.ConnectionID).ReadDelegation(ctx, p.IssueID)
 	if err != nil {
 		return "", err
 	}
@@ -82,8 +82,11 @@ func (a *Intake) plan(ctx context.Context, job store.Job, p store.SessionParams)
 	if job.Attempts > maxTries {
 		return a.stop(ctx, job, p, "plan_failed", fmt.Sprintf("Planning failed %d times, so I stopped. An operator can check the worker log.", maxTries))
 	}
-	issue, err := a.Linear.ReadIssue(ctx, p.IssueID)
+	issue, err := a.linear(p.ConnectionID).ReadIssue(ctx, p.IssueID)
 	if err != nil {
+		return err
+	}
+	if err := a.Store.SetIssueIdentifier(ctx, job.WorkflowID, issue.Identifier); err != nil {
 		return err
 	}
 	repo, err := a.repoForIssue(ctx, p)
@@ -94,9 +97,10 @@ func (a *Intake) plan(ctx context.Context, job store.Job, p store.SessionParams)
 	if err != nil {
 		return err
 	}
-	// shortcut: a retried plan posts this progress note again.
-	if err := a.Linear.Think(ctx, p.SessionID, "Reading "+issue.Identifier+" and the code to plan the change."); err != nil {
-		return err
+	if job.Attempts <= 1 {
+		if err := a.linear(p.ConnectionID).Think(ctx, p.SessionID, "Reading "+issue.Identifier+" and the code to plan the change."); err != nil {
+			return err
+		}
 	}
 	dir, err := os.MkdirTemp("", "aier-plan-")
 	if err != nil {
@@ -113,10 +117,10 @@ func (a *Intake) plan(ctx context.Context, job store.Job, p store.SessionParams)
 		}
 		return a.stop(ctx, job, p, "agent_failed", "The coding agent failed twice while planning, so I stopped. Last error: "+err.Error())
 	}
-	post, reply := a.Linear.Respond, plan.Message
+	post, reply := a.linear(p.ConnectionID).Respond, plan.Message
 	switch plan.Decision {
 	case "proceed": // a thought, so the session stays active while the change is made
-		post, reply = a.Linear.Think, planText(plan)
+		post, reply = a.linear(p.ConnectionID).Think, planText(plan)
 	case "clarify", "too_large":
 		reply += "\n\nReply here and I will plan again with your answer."
 	}
@@ -138,7 +142,7 @@ func (a *Intake) attempt(ctx context.Context, job store.Job, p store.SessionPara
 	if job.Attempts > maxTries {
 		return a.stop(ctx, job, p, "attempt_failed", fmt.Sprintf("The coding attempt failed %d times, so I stopped. An operator can check the worker log.", maxTries))
 	}
-	issue, err := a.Linear.ReadIssue(ctx, p.IssueID)
+	issue, err := a.linear(p.ConnectionID).ReadIssue(ctx, p.IssueID)
 	if err != nil {
 		return err
 	}
@@ -150,11 +154,11 @@ func (a *Intake) attempt(ctx context.Context, job store.Job, p store.SessionPara
 	if err != nil {
 		return err
 	}
-	if err := a.Linear.MoveIssue(ctx, p.IssueID, "started"); err != nil {
+	if err := a.linear(p.ConnectionID).MoveIssue(ctx, p.IssueID, "started"); err != nil {
 		return err
 	}
 	// shortcut: a retried attempt posts this progress note again.
-	if err := a.Linear.Think(ctx, p.SessionID, "Working on "+issue.Identifier+": the coding agent is making the change."); err != nil {
+	if err := a.linear(p.ConnectionID).Think(ctx, p.SessionID, "Working on "+issue.Identifier+": the coding agent is making the change."); err != nil {
 		return err
 	}
 	dir, err := os.MkdirTemp("", "aier-attempt-")
@@ -182,7 +186,7 @@ func (a *Intake) attempt(ctx context.Context, job store.Job, p store.SessionPara
 
 // stop tells the session why the work stopped and suspends the workflow.
 func (a *Intake) stop(ctx context.Context, job store.Job, p store.SessionParams, result, reply string) error {
-	if err := a.Linear.Respond(ctx, p.SessionID, reply); err != nil {
+	if err := a.linear(p.ConnectionID).Respond(ctx, p.SessionID, reply); err != nil {
 		return err
 	}
 	return a.Store.StopWorkflow(ctx, job, result)
@@ -196,7 +200,7 @@ func (a *Intake) publish(ctx context.Context, job store.Job, p store.SessionPara
 	if err != nil {
 		return err
 	}
-	issue, err := a.Linear.ReadIssue(ctx, p.IssueID)
+	issue, err := a.linear(p.ConnectionID).ReadIssue(ctx, p.IssueID)
 	if err != nil {
 		return err
 	}
@@ -290,10 +294,10 @@ func (a *Intake) publish(ctx context.Context, job store.Job, p store.SessionPara
 		if err := a.finishFollowUp(ctx, c, pr); err != nil {
 			return err
 		}
-	} else if posted, err := a.Linear.Posted(ctx, p.SessionID, pr.URL); err != nil {
+	} else if posted, err := a.linear(p.ConnectionID).Posted(ctx, p.SessionID, pr.URL); err != nil {
 		return err
 	} else if !posted {
-		if err := a.Linear.Respond(ctx, p.SessionID, "Opened "+pr.URL+". GitHub merges it once CI passes.\n\n"+c.Summary); err != nil {
+		if err := a.linear(p.ConnectionID).Respond(ctx, p.SessionID, "Opened "+pr.URL+". GitHub merges it once CI passes.\n\n"+c.Summary); err != nil {
 			return err
 		}
 	}
@@ -349,12 +353,15 @@ func (a *Intake) watch(ctx context.Context, job store.Job, p store.SessionParams
 	case pr.Merged:
 		return a.Store.CompleteWatch(ctx, job, p, true)
 	case pr.State == "closed":
-		if err := a.Linear.Respond(ctx, p.SessionID, pr.URL+" was closed without merging, so I stopped."); err != nil {
+		if err := a.linear(p.ConnectionID).Respond(ctx, p.SessionID, pr.URL+" was closed without merging, so I stopped."); err != nil {
 			return err
 		}
 		return a.Store.CompleteWatch(ctx, job, p, false)
 	}
 	if pr.State == "open" && c.HeadSHA != "" && pr.HeadSHA != c.HeadSHA {
+		if err := a.Store.MarkHumanCodeDetected(ctx, job.WorkflowID); err != nil {
+			return err
+		}
 		if _, err := a.Store.InvalidateStaleApprovals(ctx, job.WorkflowID, pr.HeadSHA); err != nil {
 			return err
 		}
@@ -384,14 +391,14 @@ func (a *Intake) completeChange(ctx context.Context, job store.Job, p store.Sess
 		return fmt.Errorf("GitHub does not show %s as merged yet", pr.URL)
 	}
 	marker := "Merged " + pr.URL
-	if posted, err := a.Linear.Posted(ctx, p.SessionID, marker); err != nil {
+	if posted, err := a.linear(p.ConnectionID).Posted(ctx, p.SessionID, marker); err != nil {
 		return err
 	} else if !posted {
-		if err := a.Linear.Respond(ctx, p.SessionID, fmt.Sprintf("%s as %.7s after CI passed. Moving this issue to Done.", marker, pr.MergeSHA)); err != nil {
+		if err := a.linear(p.ConnectionID).Respond(ctx, p.SessionID, fmt.Sprintf("%s as %.7s after CI passed. Moving this issue to Done.", marker, pr.MergeSHA)); err != nil {
 			return err
 		}
 	}
-	if err := a.Linear.MoveIssue(ctx, p.IssueID, "completed"); err != nil {
+	if err := a.linear(p.ConnectionID).MoveIssue(ctx, p.IssueID, "completed"); err != nil {
 		return err
 	}
 	return a.Store.CompleteMerge(ctx, job, pr.MergeSHA)
@@ -430,7 +437,7 @@ func (a *Intake) Control(ctx context.Context, issue, action string) error {
 // halt reports a pause or cancel. It first turns off auto-merge on an open
 // PR, so nothing merges; a PR that already merged is reported, not undone.
 func (a *Intake) halt(ctx context.Context, job store.Job, p store.SessionParams, word string) error {
-	issue, err := a.Linear.ReadIssue(ctx, p.IssueID)
+	issue, err := a.linear(p.ConnectionID).ReadIssue(ctx, p.IssueID)
 	if err != nil {
 		return err
 	}
@@ -476,7 +483,7 @@ func (a *Intake) halt(ctx context.Context, job store.Job, p store.SessionParams,
 		}
 	}
 	// shortcut: a lost response can repeat the report on retry; it is rare and harmless.
-	if err := a.Linear.Respond(ctx, p.SessionID, msg); err != nil {
+	if err := a.linear(p.ConnectionID).Respond(ctx, p.SessionID, msg); err != nil {
 		return err
 	}
 	return a.Store.CompleteControl(ctx, job)
@@ -490,9 +497,9 @@ func (a *Intake) resumeNote(ctx context.Context, job store.Job, p store.SessionP
 	if err != nil {
 		return err
 	}
-	post, msg := a.Linear.Think, "Resumed. Planning the change."
+	post, msg := a.linear(p.ConnectionID).Think, "Resumed. Planning the change."
 	if changed {
-		post, msg = a.Linear.Respond, "Resumed. Re-checking the pull request."
+		post, msg = a.linear(p.ConnectionID).Respond, "Resumed. Re-checking the pull request."
 	}
 	// shortcut: a lost response can repeat the note on retry; it is rare and harmless.
 	if err := post(ctx, p.SessionID, msg); err != nil {

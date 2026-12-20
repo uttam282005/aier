@@ -109,3 +109,22 @@ func TestDockerArgsHardening(t *testing.T) {
 		t.Fatalf("unexpected optional flags in plain dockerArgs: %s", plain)
 	}
 }
+
+func TestRemoveTempTreeRemovesReadOnlyGoCache(t *testing.T) {
+	root := t.TempDir()
+	modDir := filepath.Join(root, "go", "pkg", "mod", "example.com@v1.0.0")
+	if err := os.MkdirAll(modDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f := filepath.Join(modDir, "mod.go")
+	if err := os.WriteFile(f, []byte("package m\n"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(modDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	removeTempTree(root)
+	if _, err := os.Stat(root); !os.IsNotExist(err) {
+		t.Fatalf("removeTempTree left %s behind: err=%v", root, err)
+	}
+}

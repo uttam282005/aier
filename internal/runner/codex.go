@@ -153,7 +153,7 @@ func (c Codex) exec(ctx context.Context, dir, prompt, schema string) (string, []
 	if err != nil {
 		return "", nil, err
 	}
-	defer os.RemoveAll(home)
+	defer removeTempTree(home)
 	if err := os.MkdirAll(filepath.Join(home, ".codex"), 0o700); err != nil {
 		return "", nil, err
 	}
@@ -203,6 +203,23 @@ func (c Codex) exec(ctx context.Context, dir, prompt, schema string) (string, []
 	}
 	summary, _ := os.ReadFile(filepath.Join(home, "summary.md"))
 	return strings.TrimSpace(string(summary)), events.Bytes(), nil
+}
+
+// removeTempTree deletes a container scratch directory even when Go's module
+// cache left read-only files/directories under $HOME/go/pkg/mod.
+func removeTempTree(root string) {
+	_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			_ = os.Chmod(p, 0o700)
+		} else {
+			_ = os.Chmod(p, 0o600)
+		}
+		return nil
+	})
+	_ = os.RemoveAll(root)
 }
 
 func (c Codex) dockerArgs(name, dir, home string, uid, gid int) []string {

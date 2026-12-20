@@ -91,7 +91,24 @@ func TestFormatPilotSummary(t *testing.T) {
 
 func TestFormatPilotSummaryEmpty(t *testing.T) {
 	got := FormatPilotSummary(nil)
-	if !strings.Contains(got, "0 total | 0/0 merged | 0/0 redirected | 0/0 suspended | 0/0 paused | 0/0 active | 0/0 human_code=unknown") {
+	if !strings.Contains(got, "0 total | 0/0 merged | 0/0 redirected | 0/0 suspended | 0/0 paused | 0/0 active | 0/0 human_code=yes | 0/0 human_code=unknown") {
 		t.Fatalf("unexpected empty summary:\n%s", got)
+	}
+}
+
+func TestFormatPilotSummaryIdentifierAndHumanCode(t *testing.T) {
+	got := FormatPilotSummary([]TicketOutcome{
+		{
+			IssueID:              "uuid-15",
+			IssueIdentifier:      "AIR-15",
+			Lifecycle:            "completed",
+			ScopeDecision:        "proceed",
+			PRNumber:             11,
+			Merged:               true,
+			HumanCodeInvolvement: "yes",
+		},
+	})
+	if !strings.Contains(got, "| AIR-15 |") || !strings.Contains(got, "1/1 human_code=yes | 0/1 human_code=unknown") {
+		t.Fatalf("unexpected summary:\n%s", got)
 	}
 }

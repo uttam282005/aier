@@ -54,12 +54,12 @@ func (a *Intake) followUp(ctx context.Context, job store.Job, p store.SessionPar
 	}
 	if count >= maxFollowUpAttempts {
 		msg := fmt.Sprintf("I reached the follow-up attempt limit (%d) on %s and stopped. Please review the remaining failure or comment.", maxFollowUpAttempts, pr.URL)
-		if err := a.Linear.Respond(ctx, p.SessionID, msg); err != nil {
+		if err := a.linear(p.ConnectionID).Respond(ctx, p.SessionID, msg); err != nil {
 			return err
 		}
 		return a.Store.CompleteFollowUpNoCode(ctx, job, "budget_exhausted", ev.ID, "escalate", "", ev.Replied, true)
 	}
-	issue, err := a.Linear.ReadIssue(ctx, p.IssueID)
+	issue, err := a.linear(p.ConnectionID).ReadIssue(ctx, p.IssueID)
 	if err != nil {
 		return err
 	}
@@ -124,7 +124,7 @@ func (a *Intake) followUpReview(ctx context.Context, job store.Job, p store.Sess
 		}
 		suspend := action == "escalate"
 		if suspend {
-			if err := a.Linear.Respond(ctx, p.SessionID, "Review comment on "+pr.URL+" needs a decision: "+res.Outcome.Reply); err != nil {
+			if err := a.linear(p.ConnectionID).Respond(ctx, p.SessionID, "Review comment on "+pr.URL+" needs a decision: "+res.Outcome.Reply); err != nil {
 				return err
 			}
 		}
@@ -138,7 +138,7 @@ func (a *Intake) followUpReview(ctx context.Context, job store.Job, p store.Sess
 }
 
 func (a *Intake) stopFollowUp(ctx context.Context, job store.Job, p store.SessionParams, ev store.FollowUpEvent, result, reply string) error {
-	if err := a.Linear.Respond(ctx, p.SessionID, reply); err != nil {
+	if err := a.linear(p.ConnectionID).Respond(ctx, p.SessionID, reply); err != nil {
 		return err
 	}
 	return a.Store.CompleteFollowUpNoCode(ctx, job, result, ev.ID, "escalate", "", ev.Replied, true)

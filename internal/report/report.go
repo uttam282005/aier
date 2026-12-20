@@ -32,6 +32,7 @@ type Metrics struct {
 // HumanCodeInvolvement defaults to "unknown" and is never assumed to be "none".
 type TicketOutcome struct {
 	IssueID              string  `json:"issue_id"`
+	IssueIdentifier      string  `json:"issue_identifier"`
 	Lifecycle            string  `json:"lifecycle"`
 	Eligibility          string  `json:"eligibility"`
 	ScopeDecision        string  `json:"scope_decision"`
@@ -163,12 +164,14 @@ func PilotReport(ctx context.Context, db *sql.DB, limit int) ([]TicketOutcome, e
 	rows, err := db.QueryContext(ctx, `
 		SELECT
 			r.external_id,
+			COALESCE(w.issue_identifier, ''),
 			w.lifecycle,
 			COALESCE(w.eligibility, ''),
 			COALESCE(ls.decision, ''),
 			COALESCE(c.pr_url, ''),
 			COALESCE(c.pr_number, 0),
 			COALESCE(c.merge_sha, '') <> '',
+			COALESCE(c.human_code_detected, false),
 			COALESCE(att.cnt, 0),
 			COALESCE(fu.cnt, 0),
 			COALESCE(cl.cnt, 0),
@@ -230,14 +233,17 @@ func PilotReport(ctx context.Context, db *sql.DB, limit int) ([]TicketOutcome, e
 	var out []TicketOutcome
 	for rows.Next() {
 		var o TicketOutcome
+		var humanDetected bool
 		if err := rows.Scan(
 			&o.IssueID,
+			&o.IssueIdentifier,
 			&o.Lifecycle,
 			&o.Eligibility,
 			&o.ScopeDecision,
 			&o.PRURL,
 			&o.PRNumber,
 			&o.Merged,
+			&humanDetected,
 			&o.Attempts,
 			&o.FollowUps,
 			&o.Clarifications,
@@ -247,7 +253,11 @@ func PilotReport(ctx context.Context, db *sql.DB, limit int) ([]TicketOutcome, e
 		); err != nil {
 			return nil, fmt.Errorf("scan pilot outcome: %w", err)
 		}
-		o.HumanCodeInvolvement = "unknown"
+		if humanDetected {
+			o.HumanCodeInvolvement = "yes"
+		} else {
+			o.HumanCodeInvolvement = "unknown"
+		}
 		out = append(out, o)
 	}
 	if err := rows.Err(); err != nil {
@@ -264,10 +274,14 @@ func FormatPilotSummary(outcomes []TicketOutcome) string {
 	b.WriteString("| Issue | Lifecycle | Scope | PR | Merged | Attempts | Follow-ups | Clarifications | Tokens (in/out) | Elapsed | Human Code |\n")
 	b.WriteString("| --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |\n")
 
-	var merged, redirected, suspended, paused, active, unknownHuman int
+	var merged, redirected, suspended, paused, active, unknownHuman, yesHuman int
 	redirectedByScope := map[string]int{}
 
 	for _, o := range outcomes {
+		issueLabel := o.IssueIdentifier
+		if issueLabel == "" {
+			issueLabel = o.IssueID
+		}
 		scope := o.ScopeDecision
 		if scope == "" {
 			scope = "-"
@@ -285,8 +299,11 @@ func FormatPilotSummary(outcomes []TicketOutcome) string {
 		if human == "" {
 			human = "unknown"
 		}
-		if human == "unknown" {
+		switch human {
+		case "unknown":
 			unknownHuman++
+		case "yes":
+			yesHuman++
 		}
 		switch o.Lifecycle {
 		case "redirected":
@@ -300,7 +317,7 @@ func FormatPilotSummary(outcomes []TicketOutcome) string {
 			active++
 		}
 		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %d | %d | %d | %d/%d | %.0fs | %s |\n",
-			o.IssueID, o.Lifecycle, scope, pr, mergedStr,
+			issueLabel, o.Lifecycle, scope, pr, mergedStr,
 			o.Attempts, o.FollowUps, o.Clarifications,
 			o.InputTokens, o.OutputTokens, o.ElapsedSeconds, human)
 	}
@@ -320,13 +337,14 @@ func FormatPilotSummary(outcomes []TicketOutcome) string {
 		redirectDetail = " (" + strings.Join(parts, ", ") + ")"
 	}
 
-	fmt.Fprintf(&b, "\nSummary: %d total | %d/%d merged | %d/%d redirected%s | %d/%d suspended | %d/%d paused | %d/%d active | %d/%d human_code=unknown\n",
+	fmt.Fprintf(&b, "\nSummary: %d total | %d/%d merged | %d/%d redirected%s | %d/%d suspended | %d/%d paused | %d/%d active | %d/%d human_code=yes | %d/%d human_code=unknown\n",
 		total,
 		merged, total,
 		redirected, total, redirectDetail,
 		suspended, total,
 		paused, total,
 		active, total,
+		yesHuman, total,
 		unknownHuman, total,
 	)
 	return b.String()

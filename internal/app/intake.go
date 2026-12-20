@@ -56,16 +56,25 @@ var delegationReplies = map[string]string{
 }
 
 type Intake struct {
-	Store store.Store
-	// shortcut: one Linear token for every connection; look it up per connection when a second workspace joins.
-	Linear Linear
-	GitHub CodeHost
-	Agent  Agent
+	Store     store.Store
+	Linear    Linear
+	LinearFor func(connectionID string) Linear // optional per-connection Linear resolver
+	GitHub    CodeHost
+	Agent     Agent
 	// shortcut: one pilot repository for every ticket; map it per Linear project when a second repository joins.
 	Repository string
 	LeasePoll  time.Duration // how often long jobs verify their lease is still held; default leasePoll
 	Log        *slog.Logger
 	wg         sync.WaitGroup
+}
+
+func (a *Intake) linear(connectionID string) Linear {
+	if a.LinearFor != nil {
+		if l := a.LinearFor(connectionID); l != nil {
+			return l
+		}
+	}
+	return a.Linear
 }
 
 // ReceiveLinearSession is the ingress receiver. It commits the delivery, then
@@ -263,15 +272,16 @@ func (a *Intake) acknowledge(ctx context.Context, job store.Job, p store.Session
 	ackCtx, cancel := context.WithTimeout(ctx, ackDeadline)
 	defer cancel()
 	// A retry may follow a lost response, so check before posting again.
+	lc := a.linear(p.ConnectionID)
 	done := false
 	if job.Attempts > 1 {
 		var err error
-		if done, err = a.Linear.Posted(ackCtx, p.SessionID, linear.AckBody); err != nil {
+		if done, err = lc.Posted(ackCtx, p.SessionID, linear.AckBody); err != nil {
 			return err
 		}
 	}
 	if !done {
-		if err := a.Linear.Acknowledge(ackCtx, p.SessionID); err != nil {
+		if err := lc.Acknowledge(ackCtx, p.SessionID); err != nil {
 			return err
 		}
 	}
@@ -282,7 +292,8 @@ func (a *Intake) acknowledge(ctx context.Context, job store.Job, p store.Session
 // to this app, in an allowed project. Mentions and other projects get a reply.
 // shortcut: a lost response can repeat the reply on retry; it is rare and harmless.
 func (a *Intake) assess(ctx context.Context, job store.Job, p store.SessionParams) error {
-	d, err := a.Linear.ReadDelegation(ctx, p.IssueID)
+	lc := a.linear(p.ConnectionID)
+	d, err := lc.ReadDelegation(ctx, p.IssueID)
 	if err != nil {
 		return err
 	}
@@ -299,7 +310,7 @@ func (a *Intake) assess(ctx context.Context, job store.Job, p store.SessionParam
 		reply = delegationReplies[lifecycle]
 	}
 	if reply != "" {
-		if err := a.Linear.Respond(ctx, p.SessionID, reply); err != nil {
+		if err := lc.Respond(ctx, p.SessionID, reply); err != nil {
 			return err
 		}
 	}
@@ -318,12 +329,13 @@ func (a *Intake) answer(ctx context.Context, job store.Job, p store.SessionParam
 				return a.handleCommand(ctx, job, p, cmd)
 			}
 		}
-		post, reply := a.Linear.Respond, followUpReply
+		lc := a.linear(p.ConnectionID)
+		post, reply := lc.Respond, followUpReply
 		switch {
 		case p.Stop:
 			reply = stopReply
 		case p.Replan: // a thought, so the session stays active while the plan runs
-			post, reply = a.Linear.Think, replanThought
+			post, reply = lc.Think, replanThought
 		}
 		if err := post(ctx, p.SessionID, reply); err != nil {
 			return err

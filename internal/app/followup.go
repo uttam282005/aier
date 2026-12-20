@@ -110,8 +110,12 @@ func (a *Intake) followUpReview(ctx context.Context, job store.Job, p store.Sess
 			action = "reply_only" // never resolve a thread when no code change was made
 		}
 		replied := ev.Replied
-		if !replied && ev.CommentID != 0 {
-			if err := a.GitHub.ReplyToReviewComment(ctx, repo, pr.Number, ev.CommentID, res.Outcome.Reply); err != nil {
+		if !replied {
+			if ev.CommentID != 0 {
+				if err := a.GitHub.ReplyToReviewComment(ctx, repo, pr.Number, ev.CommentID, res.Outcome.Reply); err != nil {
+					return err
+				}
+			} else if err := a.GitHub.PostPRComment(ctx, repo, pr.Number, res.Outcome.Reply); err != nil {
 				return err
 			}
 			replied = true
@@ -146,16 +150,20 @@ func (a *Intake) finishFollowUp(ctx context.Context, c store.Change, pr github.P
 	if err != nil {
 		return err
 	}
-	if ev.Kind == "review_fix" && ev.CommentID != 0 {
+	if ev.Kind == "review_fix" {
 		if !ev.Replied && ev.ReplyBody != "" {
-			if err := a.GitHub.ReplyToReviewComment(ctx, c.Repository, pr.Number, ev.CommentID, ev.ReplyBody); err != nil {
+			if ev.CommentID != 0 {
+				if err := a.GitHub.ReplyToReviewComment(ctx, c.Repository, pr.Number, ev.CommentID, ev.ReplyBody); err != nil {
+					return err
+				}
+			} else if err := a.GitHub.PostPRComment(ctx, c.Repository, pr.Number, ev.ReplyBody); err != nil {
 				return err
 			}
 			if err := a.Store.MarkFollowUpReplied(ctx, ev.ID); err != nil {
 				return err
 			}
 		}
-		if !ev.Resolved && ev.Action == "fix_and_resolve" {
+		if ev.CommentID != 0 && !ev.Resolved && ev.Action == "fix_and_resolve" {
 			if threadID, found, err := a.GitHub.FindReviewThread(ctx, c.Repository, pr.Number, ev.CommentID); err != nil {
 				return err
 			} else if found {

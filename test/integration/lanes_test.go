@@ -167,4 +167,30 @@ func TestWorkerLanesIsolationAndPause(t *testing.T) {
 			t.Fatalf("second ClaimDueExcluding while paused = %t, %v; want false, nil", ok, err)
 		}
 	})
+
+	t.Run("ClaimDueIn serializes slow jobs per workflow while allowing parallel workflows", func(t *testing.T) {
+		if _, err := db.Exec(`UPDATE jobs SET status = 'done' WHERE status = 'pending'`); err != nil {
+			t.Fatal(err)
+		}
+		wf1 := newWorkflow("issue-ser-1", "session-ser-1")
+		wf2 := newWorkflow("issue-ser-2", "session-ser-2")
+		insertJob(wf1, "ser-wf1-a", "run_followup", "issue-ser-1", "session-ser-1")
+		insertJob(wf1, "ser-wf1-b", "run_followup", "issue-ser-1", "session-ser-1")
+		insertJob(wf2, "ser-wf2-a", "run_followup", "issue-ser-2", "session-ser-2")
+
+		j1, ok, err := st.ClaimDueIn(ctx, time.Minute, store.SlowJobKinds)
+		if err != nil || !ok {
+			t.Fatalf("first ClaimDueIn = %t, %v", ok, err)
+		}
+		j2, ok, err := st.ClaimDueIn(ctx, time.Minute, store.SlowJobKinds)
+		if err != nil || !ok {
+			t.Fatalf("second ClaimDueIn = %t, %v", ok, err)
+		}
+		if j1.WorkflowID == j2.WorkflowID {
+			t.Fatalf("claimed two slow jobs for same workflow %s concurrently", j1.WorkflowID)
+		}
+		if _, ok, err := st.ClaimDueIn(ctx, time.Minute, store.SlowJobKinds); err != nil || ok {
+			t.Fatalf("third ClaimDueIn = %t, %v; want false while wf1 already has a live slow job", ok, err)
+		}
+	})
 }

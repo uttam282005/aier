@@ -71,6 +71,7 @@ type fakeGitHub struct {
 	onCreate           func() // runs after the PR exists, as if something happened meanwhile
 	lastBody           string
 	replies            map[int64][]string // commentID -> reply bodies
+	prComments         []string           // top-level PR conversation comments
 	resolvedThreads    []string
 }
 
@@ -190,6 +191,13 @@ func (g *fakeGitHub) DisableAutoMerge(_ context.Context, nodeID string) error {
 }
 
 func (g *fakeGitHub) Merge(context.Context, string, int, string) error { return errors.New("not used") }
+
+func (g *fakeGitHub) PostPRComment(_ context.Context, _ string, _ int, body string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.prComments = append(g.prComments, body)
+	return nil
+}
 
 func (g *fakeGitHub) ReplyToReviewComment(_ context.Context, _ string, _ int, replyToID int64, body string) error {
 	g.mu.Lock()

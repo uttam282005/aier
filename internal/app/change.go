@@ -42,6 +42,7 @@ type CodeHost interface {
 	EnableAutoMerge(ctx context.Context, nodeID, headSHA string) error
 	DisableAutoMerge(ctx context.Context, nodeID string) error
 	Merge(ctx context.Context, repo string, number int, headSHA string) error
+	PostPRComment(ctx context.Context, repo string, prNumber int, body string) error
 	ReplyToReviewComment(ctx context.Context, repo string, prNumber int, replyToID int64, body string) error
 	FindReviewThread(ctx context.Context, repo string, prNumber int, commentID int64) (string, bool, error)
 	ResolveReviewThread(ctx context.Context, threadID string) error

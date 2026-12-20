@@ -30,12 +30,23 @@ const claimLaneQuery = `UPDATE jobs SET lease_token = gen_random_uuid(),
 	RETURNING id, kind, lease_token, COALESCE(workflow_id::text, ''), attempts, params,
 		(extract(epoch FROM now() - created_at) * 1000)::bigint`
 
-// ClaimDueIn leases the most urgent due job whose kind is in kinds.
+// ClaimDueIn leases the most urgent due job whose kind is in kinds. At most
+// one in-kind job may be leased per workflow at a time, so simultaneous PR
+// review comments or CI failures on the same ticket run sequentially instead
+// of racing each other's branch head.
 func (s Store) ClaimDueIn(ctx context.Context, lease time.Duration, kinds []string) (Job, bool, error) {
 	if len(kinds) == 0 {
 		return Job{}, false, nil
 	}
-	return s.claimLane(ctx, "j.kind = ANY($2::text[])", lease, kinds)
+	pred := `j.kind = ANY($2::text[])
+		  AND (j.workflow_id IS NULL OR NOT EXISTS (
+		    SELECT 1 FROM jobs j2
+		    WHERE j2.workflow_id = j.workflow_id
+		      AND j2.status = 'pending'
+		      AND j2.lease_expires_at >= now()
+		      AND j2.kind = ANY($2::text[])
+		  ))`
+	return s.claimLane(ctx, pred, lease, kinds)
 }
 
 // ClaimDueExcluding leases the most urgent due job whose kind is not in kinds.

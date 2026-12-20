@@ -303,4 +303,29 @@ func TestFollowUpLoop(t *testing.T) {
 			t.Fatalf("lifecycle=%q reply=%q; want suspended naming privileged file", lifecycle("f6"), lin.replies["session-f6"])
 		}
 	})
+
+	t.Run("pull_request_review replies on PR conversation without resolving a thread", func(t *testing.T) {
+		pr := openPR("f7")
+		origHead := pr.HeadSHA
+		gh.prComments = nil
+		agent.reviewResult = runner.ReviewResult{
+			Outcome: runner.ReviewOutcome{Action: "fix_and_resolve", Reply: "Added comments above each test.", Summary: "Documented tests."},
+			Patch:   "diff --git a/a.go b/a.go\n+// comment\n",
+		}
+		ev := github.FollowUpEvent{
+			InstallationID: "inst-1", Repository: "o/r", Kind: "review_fix",
+			ExternalID: "review:701", PRNumber: pr.Number, HeadSHA: origHead,
+			CommentID: 0, Author: "alice", Context: "Add a comment above each test.",
+		}
+		if err := intake.ReceiveFollowUp(ctx, githubConn, "rev-f7", ev); err != nil {
+			t.Fatal(err)
+		}
+		drain()
+		if !slices.Contains(gh.prComments, "Added comments above each test.") {
+			t.Fatalf("prComments = %v; want top-level PR reply", gh.prComments)
+		}
+		if updated, _ := gh.pr("aier/f7"); updated.HeadSHA == origHead || !updated.AutoMerge {
+			t.Fatalf("PR after review fix = %+v (origHead=%s); want new head and auto-merge re-pinned", updated, origHead)
+		}
+	})
 }

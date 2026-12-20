@@ -32,6 +32,8 @@ func ParseFollowUpEvent(event string, raw []byte) (f FollowUpEvent, ok bool, err
 		return parseCheckRunFailure(raw)
 	case "pull_request_review_comment":
 		return parseReviewComment(raw)
+	case "pull_request_review":
+		return parsePullRequestReview(raw)
 	default:
 		return f, false, nil
 	}
@@ -155,6 +157,75 @@ func parseReviewComment(raw []byte) (f FollowUpEvent, ok bool, err error) {
 		return FollowUpEvent{}, false, nil
 	}
 	return f, true, nil
+}
+
+func parsePullRequestReview(raw []byte) (f FollowUpEvent, ok bool, err error) {
+	var e struct {
+		Action string `json:"action"`
+		Review struct {
+			ID       int64  `json:"id"`
+			State    string `json:"state"`
+			Body     string `json:"body"`
+			CommitID string `json:"commit_id"`
+			User     struct {
+				Login string `json:"login"`
+				Type  string `json:"type"`
+			} `json:"user"`
+		} `json:"review"`
+		PullRequest struct {
+			Number int `json:"number"`
+			Head   struct {
+				SHA string `json:"sha"`
+			} `json:"head"`
+		} `json:"pull_request"`
+		Repository struct {
+			FullName string `json:"full_name"`
+		} `json:"repository"`
+		Installation struct {
+			ID json.Number `json:"id"`
+		} `json:"installation"`
+	}
+	if err := json.Unmarshal(raw, &e); err != nil {
+		return f, false, err
+	}
+	state := strings.ToLower(e.Review.State)
+	if e.Action != "submitted" || (state != "commented" && state != "changes_requested") {
+		return f, false, nil
+	}
+	if e.Review.User.Type == "Bot" || strings.HasSuffix(e.Review.User.Login, "[bot]") {
+		return f, false, nil
+	}
+	body := strings.TrimSpace(e.Review.Body)
+	if body == "" {
+		return f, false, nil
+	}
+	headSHA := e.PullRequest.Head.SHA
+	if headSHA == "" {
+		headSHA = e.Review.CommitID
+	}
+	f = FollowUpEvent{
+		InstallationID: e.Installation.ID.String(),
+		Repository:     e.Repository.FullName,
+		Kind:           "review_fix",
+		ExternalID:     fmt.Sprintf("review:%d", e.Review.ID),
+		PRNumber:       e.PullRequest.Number,
+		HeadSHA:        headSHA,
+		Author:         e.Review.User.Login,
+		Context:        body,
+	}
+	if f.InstallationID == "" || f.Repository == "" || f.PRNumber == 0 || e.Review.ID == 0 || headSHA == "" {
+		return FollowUpEvent{}, false, fmt.Errorf("incomplete GitHub pull_request_review event")
+	}
+	return f, true, nil
+}
+
+// PostPRComment posts a top-level comment on a PR conversation (used when
+// responding to a pull_request_review that has no inline thread).
+func (a *App) PostPRComment(ctx context.Context, repo string, prNumber int, body string) error {
+	var out struct{}
+	return a.rest(ctx, http.MethodPost,
+		fmt.Sprintf("/repos/%s/issues/%d/comments", repo, prNumber),
+		map[string]string{"body": body}, &out)
 }
 
 // ReplyToReviewComment posts a reply inside an existing PR review comment thread.

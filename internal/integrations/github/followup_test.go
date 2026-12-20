@@ -52,6 +52,26 @@ func TestParseFollowUpEvent(t *testing.T) {
 			t.Fatalf("bot comment: ok=%t err=%v; want ignored", ok, err)
 		}
 	})
+
+	t.Run("pull_request_review commented and changes_requested", func(t *testing.T) {
+		for _, state := range []string{"commented", "CHANGES_REQUESTED"} {
+			raw := []byte(`{"action":"submitted","review":{"id":501,"state":"` + state + `","body":"Add comments above tests.","commit_id":"c1","user":{"login":"alice","type":"User"}},
+				"pull_request":{"number":9,"head":{"sha":"h9"}},"repository":{"full_name":"o/r"},"installation":{"id":99}}`)
+			f, ok, err := ParseFollowUpEvent("pull_request_review", raw)
+			if err != nil || !ok || f.Kind != "review_fix" || f.ExternalID != "review:501" || f.CommentID != 0 || f.PRNumber != 9 || f.HeadSHA != "h9" {
+				t.Fatalf("state %s: got %+v ok=%t err=%v", state, f, ok, err)
+			}
+		}
+		for _, bad := range []string{
+			`{"action":"submitted","review":{"id":502,"state":"approved","body":"LGTM","user":{"login":"alice","type":"User"}},"pull_request":{"number":9,"head":{"sha":"h9"}},"repository":{"full_name":"o/r"},"installation":{"id":99}}`,
+			`{"action":"submitted","review":{"id":503,"state":"commented","body":"  ","user":{"login":"alice","type":"User"}},"pull_request":{"number":9,"head":{"sha":"h9"}},"repository":{"full_name":"o/r"},"installation":{"id":99}}`,
+			`{"action":"submitted","review":{"id":504,"state":"commented","body":"hi","user":{"login":"bot[bot]","type":"Bot"}},"pull_request":{"number":9,"head":{"sha":"h9"}},"repository":{"full_name":"o/r"},"installation":{"id":99}}`,
+		} {
+			if _, ok, err := ParseFollowUpEvent("pull_request_review", []byte(bad)); err != nil || ok {
+				t.Fatalf("expected ignored for %s: ok=%t err=%v", bad, ok, err)
+			}
+		}
+	})
 }
 
 func TestReviewThreadAPI(t *testing.T) {

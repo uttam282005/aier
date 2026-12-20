@@ -46,6 +46,8 @@ type CodeHost interface {
 	ReplyToReviewComment(ctx context.Context, repo string, prNumber int, replyToID int64, body string) error
 	FindReviewThread(ctx context.Context, repo string, prNumber int, commentID int64) (string, bool, error)
 	ResolveReviewThread(ctx context.Context, threadID string) error
+	GetReviewStatus(ctx context.Context, repo string, prNumber int) (github.ReviewStatus, error)
+	RequestReviewers(ctx context.Context, repo string, prNumber int, reviewers []string) error
 }
 
 // Agent plans and makes a change on a checkout.

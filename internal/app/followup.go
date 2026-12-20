@@ -177,8 +177,26 @@ func (a *Intake) finishFollowUp(ctx context.Context, c store.Change, pr github.P
 				return err
 			}
 		}
+		if ev.Action == "fix_and_resolve" {
+			if err := a.maybeRequestReReview(ctx, c.Repository, pr.Number); err != nil {
+				return err
+			}
+		}
 	}
 	return a.Store.MarkFollowUpDone(ctx, ev.ID)
+}
+
+// maybeRequestReReview asks involved human reviewers to re-review the PR once
+// all review threads are resolved and GitHub still requires an approval.
+func (a *Intake) maybeRequestReReview(ctx context.Context, repo string, prNumber int) error {
+	status, err := a.GitHub.GetReviewStatus(ctx, repo, prNumber)
+	if err != nil {
+		return err
+	}
+	if !status.AllResolved || !status.ReviewRequired || len(status.Reviewers) == 0 {
+		return nil
+	}
+	return a.GitHub.RequestReviewers(ctx, repo, prNumber, status.Reviewers)
 }
 
 func validatePatch(patch, summary string) (result, msg string, blocked bool) {

@@ -294,3 +294,128 @@ func (a *App) ResolveReviewThread(ctx context.Context, threadID string) error {
 	return a.graphql(ctx, `mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { isResolved } } }`,
 		map[string]any{"id": threadID})
 }
+
+// ReviewStatus summarizes whether all review threads on a PR are resolved,
+// whether GitHub requires approving review before merge, and which non-bot
+// human reviewers participated (excluding the PR author).
+type ReviewStatus struct {
+	AllResolved    bool
+	ReviewRequired bool
+	Reviewers      []string
+}
+
+// GetReviewStatus reads a PR's review threads, reviews, and reviewDecision in
+// one GraphQL call.
+func (a *App) GetReviewStatus(ctx context.Context, repo string, prNumber int) (ReviewStatus, error) {
+	owner, name, ok := strings.Cut(repo, "/")
+	if !ok {
+		return ReviewStatus{}, fmt.Errorf("invalid repository %q", repo)
+	}
+	var out struct {
+		Data struct {
+			Repository struct {
+				PullRequest struct {
+					ReviewDecision string `json:"reviewDecision"`
+					Author         *struct {
+						Login string `json:"login"`
+					} `json:"author"`
+					ReviewThreads struct {
+						Nodes []struct {
+							IsResolved bool `json:"isResolved"`
+							Comments   struct {
+								Nodes []struct {
+									Author *struct {
+										TypeName string `json:"__typename"`
+										Login    string `json:"login"`
+									} `json:"author"`
+								} `json:"nodes"`
+							} `json:"comments"`
+						} `json:"nodes"`
+					} `json:"reviewThreads"`
+					Reviews struct {
+						Nodes []struct {
+							Author *struct {
+								TypeName string `json:"__typename"`
+								Login    string `json:"login"`
+							} `json:"author"`
+						} `json:"nodes"`
+					} `json:"reviews"`
+				} `json:"pullRequest"`
+			} `json:"repository"`
+		} `json:"data"`
+		Errors []struct{ Message string } `json:"errors"`
+	}
+	err := a.rest(ctx, http.MethodPost, "/graphql", map[string]any{
+		"query": `query($owner: String!, $name: String!, $number: Int!) {
+			repository(owner: $owner, name: $name) {
+				pullRequest(number: $number) {
+					reviewDecision
+					author { login }
+					reviewThreads(first: 100) {
+						nodes {
+							isResolved
+							comments(first: 50) { nodes { author { __typename login } } }
+						}
+					}
+					reviews(first: 100) {
+						nodes { author { __typename login } }
+					}
+				}
+			}
+		}`,
+		"variables": map[string]any{"owner": owner, "name": name, "number": prNumber},
+	}, &out)
+	if err != nil {
+		return ReviewStatus{}, err
+	}
+	if len(out.Errors) > 0 {
+		return ReviewStatus{}, fmt.Errorf("GitHub GraphQL: %s", out.Errors[0].Message)
+	}
+	pr := out.Data.Repository.PullRequest
+	prAuthor := ""
+	if pr.Author != nil {
+		prAuthor = pr.Author.Login
+	}
+	seen := map[string]bool{}
+	var reviewers []string
+	add := func(typeName, login string) {
+		if login == "" || login == prAuthor || typeName == "Bot" || strings.HasSuffix(login, "[bot]") || seen[login] {
+			return
+		}
+		seen[login] = true
+		reviewers = append(reviewers, login)
+	}
+	allResolved := true
+	for _, t := range pr.ReviewThreads.Nodes {
+		if !t.IsResolved {
+			allResolved = false
+		}
+		for _, c := range t.Comments.Nodes {
+			if c.Author != nil {
+				add(c.Author.TypeName, c.Author.Login)
+			}
+		}
+	}
+	for _, r := range pr.Reviews.Nodes {
+		if r.Author != nil {
+			add(r.Author.TypeName, r.Author.Login)
+		}
+	}
+	reviewRequired := pr.ReviewDecision == "REVIEW_REQUIRED" || pr.ReviewDecision == "CHANGES_REQUESTED"
+	return ReviewStatus{
+		AllResolved:    allResolved,
+		ReviewRequired: reviewRequired,
+		Reviewers:      reviewers,
+	}, nil
+}
+
+// RequestReviewers requests PR reviews from the given GitHub logins.
+func (a *App) RequestReviewers(ctx context.Context, repo string, prNumber int, reviewers []string) error {
+	if len(reviewers) == 0 {
+		return nil
+	}
+	var out struct{}
+	return a.rest(ctx, http.MethodPost,
+		fmt.Sprintf("/repos/%s/pulls/%d/requested_reviewers", repo, prNumber),
+		map[string][]string{"reviewers": reviewers}, &out)
+}

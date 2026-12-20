@@ -368,4 +368,61 @@ func TestFollowUpLoop(t *testing.T) {
 			t.Fatalf("resolvedThreads = %v; want both PRRT_801 and PRRT_802", gh.resolvedThreads)
 		}
 	})
+
+	t.Run("requests re-review only when all threads resolved and approval required", func(t *testing.T) {
+		pr := openPR("f9")
+		agent.reviewResult = runner.ReviewResult{
+			Outcome: runner.ReviewOutcome{Action: "fix_and_resolve", Reply: "Fixed.", Summary: "Fixed."},
+			Patch:   "diff --git a/a.go b/a.go\n+r1\n",
+		}
+		// 1. Open thread remaining -> do NOT request review.
+		gh.requestedReviewers = nil
+		gh.reviewStatus = github.ReviewStatus{AllResolved: false, ReviewRequired: true, Reviewers: []string{"alice"}}
+		ev1 := github.FollowUpEvent{
+			InstallationID: "inst-1", Repository: "o/r", Kind: "review_fix",
+			ExternalID: "901", PRNumber: pr.Number, HeadSHA: pr.HeadSHA,
+			CommentID: 901, Author: "alice", Path: "a.go", Context: "Comment 1.",
+		}
+		if err := intake.ReceiveFollowUp(ctx, githubConn, "rev-f9-1", ev1); err != nil {
+			t.Fatal(err)
+		}
+		drain()
+		if len(gh.requestedReviewers) != 0 {
+			t.Fatalf("requested reviewers while threads open: %v", gh.requestedReviewers)
+		}
+
+		// 2. All resolved, but approval NOT required -> do NOT request review.
+		gh.reviewStatus = github.ReviewStatus{AllResolved: true, ReviewRequired: false, Reviewers: []string{"alice"}}
+		cur, _ := gh.pr("aier/f9")
+		agent.reviewResult.Patch = "diff --git a/a.go b/a.go\n+r2\n"
+		ev2 := github.FollowUpEvent{
+			InstallationID: "inst-1", Repository: "o/r", Kind: "review_fix",
+			ExternalID: "902", PRNumber: pr.Number, HeadSHA: cur.HeadSHA,
+			CommentID: 902, Author: "alice", Path: "a.go", Context: "Comment 2.",
+		}
+		if err := intake.ReceiveFollowUp(ctx, githubConn, "rev-f9-2", ev2); err != nil {
+			t.Fatal(err)
+		}
+		drain()
+		if len(gh.requestedReviewers) != 0 {
+			t.Fatalf("requested reviewers when approval not required: %v", gh.requestedReviewers)
+		}
+
+		// 3. All resolved AND approval required -> request review from involved humans.
+		gh.reviewStatus = github.ReviewStatus{AllResolved: true, ReviewRequired: true, Reviewers: []string{"alice", "bob"}}
+		cur, _ = gh.pr("aier/f9")
+		agent.reviewResult.Patch = "diff --git a/a.go b/a.go\n+r3\n"
+		ev3 := github.FollowUpEvent{
+			InstallationID: "inst-1", Repository: "o/r", Kind: "review_fix",
+			ExternalID: "903", PRNumber: pr.Number, HeadSHA: cur.HeadSHA,
+			CommentID: 903, Author: "bob", Path: "a.go", Context: "Comment 3.",
+		}
+		if err := intake.ReceiveFollowUp(ctx, githubConn, "rev-f9-3", ev3); err != nil {
+			t.Fatal(err)
+		}
+		drain()
+		if !slices.Equal(gh.requestedReviewers, []string{"alice", "bob"}) {
+			t.Fatalf("requestedReviewers = %v; want [alice bob]", gh.requestedReviewers)
+		}
+	})
 }

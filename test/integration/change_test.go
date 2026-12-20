@@ -73,6 +73,8 @@ type fakeGitHub struct {
 	replies            map[int64][]string // commentID -> reply bodies
 	prComments         []string           // top-level PR conversation comments
 	resolvedThreads    []string
+	reviewStatus       github.ReviewStatus
+	requestedReviewers []string
 }
 
 func newFakeGitHub() *fakeGitHub {
@@ -214,6 +216,19 @@ func (g *fakeGitHub) ResolveReviewThread(_ context.Context, threadID string) err
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.resolvedThreads = append(g.resolvedThreads, threadID)
+	return nil
+}
+
+func (g *fakeGitHub) GetReviewStatus(context.Context, string, int) (github.ReviewStatus, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.reviewStatus, nil
+}
+
+func (g *fakeGitHub) RequestReviewers(_ context.Context, _ string, _ int, reviewers []string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.requestedReviewers = append(g.requestedReviewers, reviewers...)
 	return nil
 }
 

@@ -127,3 +127,57 @@ func TestReviewThreadAPI(t *testing.T) {
 		t.Fatalf("queries = %v", queries)
 	}
 }
+
+func TestGetReviewStatusAndRequestReviewers(t *testing.T) {
+	var requested []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/app/installations/1/access_tokens":
+			io.WriteString(w, `{"token":"tok","expires_at":"2099-01-01T00:00:00Z"}`)
+		case "/graphql":
+			io.WriteString(w, `{"data":{"repository":{"pullRequest":{
+				"reviewDecision":"REVIEW_REQUIRED",
+				"author":{"login":"aier-github-test"},
+				"reviewThreads":{"nodes":[
+					{"isResolved":true,"comments":{"nodes":[
+						{"author":{"__typename":"User","login":"alice"}},
+						{"author":{"__typename":"Bot","login":"aier-github-test[bot]"}}
+					]}}
+				]},
+				"reviews":{"nodes":[
+					{"author":{"__typename":"User","login":"alice"}},
+					{"author":{"__typename":"User","login":"bob"}},
+					{"author":{"__typename":"User","login":"aier-github-test"}}
+				]}
+			}}}}`)
+		case "/repos/o/r/pulls/9/requested_reviewers":
+			var body struct{ Reviewers []string }
+			json.NewDecoder(r.Body).Decode(&body)
+			requested = body.Reviewers
+			io.WriteString(w, `{}`)
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := &App{ID: "1", Key: key, InstallationID: "1", API: srv.URL, HTTP: srv.Client()}
+	ctx := context.Background()
+	st, err := app.GetReviewStatus(ctx, "o/r", 9)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.AllResolved || !st.ReviewRequired || strings.Join(st.Reviewers, ",") != "alice,bob" {
+		t.Fatalf("status = %+v; want allResolved, reviewRequired, [alice bob]", st)
+	}
+	if err := app.RequestReviewers(ctx, "o/r", 9, st.Reviewers); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(requested, ",") != "alice,bob" {
+		t.Fatalf("requested = %v; want [alice bob]", requested)
+	}
+}

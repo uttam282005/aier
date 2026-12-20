@@ -56,6 +56,7 @@ type SessionEvent struct {
 	Action, OrganizationID, SessionID string
 	IssueID                           string // created only
 	Body, Signal                      string // prompted only
+	ActorID                           string // actor.id from agentActivity or top-level fallback
 }
 
 // ParseSessionEvent returns ok=false for other events and for created
@@ -65,14 +66,20 @@ func ParseSessionEvent(raw []byte) (e SessionEvent, ok bool, err error) {
 		Type           string `json:"type"`
 		Action         string `json:"action"`
 		OrganizationID string `json:"organizationId"`
-		AgentSession   struct {
+		Actor          *struct {
+			ID string `json:"id"`
+		} `json:"actor"`
+		AgentSession struct {
 			ID    string `json:"id"`
 			Issue *struct {
 				ID string `json:"id"`
 			} `json:"issue"`
 		} `json:"agentSession"`
 		AgentActivity struct {
-			Signal  string `json:"signal"`
+			Signal string `json:"signal"`
+			Actor  *struct {
+				ID string `json:"id"`
+			} `json:"actor"`
 			Content struct {
 				Body string `json:"body"`
 			} `json:"content"`
@@ -85,6 +92,11 @@ func ParseSessionEvent(raw []byte) (e SessionEvent, ok bool, err error) {
 		return e, false, nil
 	}
 	e = SessionEvent{Action: event.Action, OrganizationID: event.OrganizationID, SessionID: event.AgentSession.ID}
+	if event.AgentActivity.Actor != nil && event.AgentActivity.Actor.ID != "" {
+		e.ActorID = event.AgentActivity.Actor.ID
+	} else if event.Actor != nil && event.Actor.ID != "" {
+		e.ActorID = event.Actor.ID
+	}
 	switch {
 	case event.Action == Created && event.AgentSession.Issue != nil:
 		e.IssueID = event.AgentSession.Issue.ID

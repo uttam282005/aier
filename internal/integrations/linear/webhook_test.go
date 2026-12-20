@@ -78,6 +78,19 @@ func TestParseSessionEvent(t *testing.T) {
 	if got, ok, err = linear.ParseSessionEvent([]byte(stop)); err != nil || !ok || got.Signal != linear.Stop {
 		t.Fatalf("stop = %+v, %t, %v", got, ok, err)
 	}
+	for _, tc := range []struct {
+		name, body, wantActor string
+	}{
+		{"activity actor", `{"type":"AgentSessionEvent","action":"prompted","organizationId":"o","actor":{"id":"top"},"agentSession":{"id":"s"},"agentActivity":{"actor":{"id":"act"},"content":{"type":"prompt","body":"pause"}}}`, "act"},
+		{"top-level actor fallback", `{"type":"AgentSessionEvent","action":"prompted","organizationId":"o","actor":{"id":"top"},"agentSession":{"id":"s"},"agentActivity":{"content":{"type":"prompt","body":"pause"}}}`, "top"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok, err := linear.ParseSessionEvent([]byte(tc.body))
+			if err != nil || !ok || got.ActorID != tc.wantActor {
+				t.Fatalf("actor = %+v, %t, %v; want ActorID %q", got, ok, err, tc.wantActor)
+			}
+		})
+	}
 	noAppUser := `{"type":"AgentSessionEvent","action":"created","organizationId":"o","agentSession":{"id":"s","issue":{"id":"i"}}}`
 	if _, ok, err := linear.ParseSessionEvent([]byte(noAppUser)); !ok || err != nil {
 		t.Fatalf("created session without appUserId = %t, %v; want accepted", ok, err)

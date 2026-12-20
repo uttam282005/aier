@@ -215,6 +215,9 @@ func (a *Intake) publish(ctx context.Context, job store.Job, p store.SessionPara
 			pushed, pr.HeadSHA = true, head
 		default:
 			// Someone pushed while the follow-up ran: never overwrite it.
+			if _, err := a.Store.InvalidateStaleApprovals(ctx, job.WorkflowID, pr.HeadSHA); err != nil {
+				return err
+			}
 			count, err := a.Store.FollowUpCount(ctx, job.WorkflowID)
 			if err != nil {
 				return err
@@ -228,6 +231,9 @@ func (a *Intake) publish(ctx context.Context, job store.Job, p store.SessionPara
 		}
 	} else {
 		if found && pr.HeadSHA != head {
+			if _, err := a.Store.InvalidateStaleApprovals(ctx, job.WorkflowID, pr.HeadSHA); err != nil {
+				return err
+			}
 			return a.stop(ctx, job, p, "head_moved", fmt.Sprintf(
 				"Someone pushed to %s after my change, so I won't merge it on my earlier checks: %s", c.Branch, pr.URL))
 		}
@@ -260,6 +266,15 @@ func (a *Intake) publish(ctx context.Context, job store.Job, p store.SessionPara
 	} else if !posted {
 		if err := a.Linear.Respond(ctx, p.SessionID, "Opened "+pr.URL+". GitHub merges it once CI passes.\n\n"+c.Summary); err != nil {
 			return err
+		}
+	}
+	if pr.State == "open" {
+		allowed, err := a.checkApproval(ctx, job, p, c, pr, head)
+		if err != nil {
+			return err
+		}
+		if !allowed {
+			return a.Store.CompletePublish(ctx, job, p)
 		}
 	}
 	// A resumed ticket's PR may have merged or closed meanwhile; watching reports it.
@@ -309,6 +324,11 @@ func (a *Intake) watch(ctx context.Context, job store.Job, p store.SessionParams
 			return err
 		}
 		return a.Store.CompleteWatch(ctx, job, p, false)
+	}
+	if pr.State == "open" && c.HeadSHA != "" && pr.HeadSHA != c.HeadSHA {
+		if _, err := a.Store.InvalidateStaleApprovals(ctx, job.WorkflowID, pr.HeadSHA); err != nil {
+			return err
+		}
 	}
 	return a.Store.DeferJob(ctx, job, 2*time.Minute)
 }
@@ -402,8 +422,22 @@ func (a *Intake) halt(ctx context.Context, job store.Job, p store.SessionParams,
 			msg = word + ". Auto-merge is off on " + pr.URL + ", so nothing merges."
 		}
 	}
-	if job.Kind == "pause_change" && !merged {
-		msg += " Resume with `aier resume " + issue.Identifier + "`."
+	if !merged && (job.Kind == "pause_change" || job.Kind == "takeover_change") {
+		susID := p.SuspensionID
+		if susID == "" {
+			if sus, found, serr := a.Store.ActiveSuspension(ctx, job.WorkflowID); serr == nil && found {
+				susID = sus.ID
+			}
+		}
+		if job.Kind == "pause_change" {
+			if susID != "" {
+				msg += fmt.Sprintf(" Resume with `resume %s` (or `aier resume %s`).", susID, issue.Identifier)
+			} else {
+				msg += " Resume with `aier resume " + issue.Identifier + "`."
+			}
+		} else if susID != "" {
+			msg += fmt.Sprintf(" Hand back with `handback %s`.", susID)
+		}
 	}
 	// shortcut: a lost response can repeat the report on retry; it is rare and harmless.
 	if err := a.Linear.Respond(ctx, p.SessionID, msg); err != nil {

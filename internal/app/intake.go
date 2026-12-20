@@ -168,6 +168,18 @@ func (a *Intake) execute(job store.Job, ok bool, claimErr error) {
 		}
 		return
 	}
+	var p store.SessionParams
+	if json.Unmarshal(job.Params, &p) == nil {
+		if handled, herr := a.handleRevokedError(ctx, job, p, err); handled {
+			if herr != nil {
+				log.Error("record revoked connection blocker", "error", herr)
+				if rerr := a.Store.RetryJob(ctx, job, herr, backoff(job.Attempts)); rerr != nil {
+					log.Error("record job retry", "error", rerr)
+				}
+			}
+			return
+		}
+	}
 	log.Warn("job failed, will retry", "error", err)
 	if err := a.Store.RetryJob(ctx, job, err, backoff(job.Attempts)); err != nil {
 		log.Error("record job retry", "error", err) // the lease expires and the job becomes claimable again

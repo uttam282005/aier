@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -28,7 +29,8 @@ const usage = `usage: aier migrate | serve | worker | pause|resume|cancel <issue
   migrate     apply database migrations (AIER_DATABASE_URL)
   serve       receive webhooks (adds AIER_LINEAR_WEBHOOK_SECRET, AIER_GITHUB_WEBHOOK_SECRET,
               optional AIER_LISTEN_ADDR, default :8080)
-  worker      run due and abandoned jobs, including coding attempts (adds optional
+  worker      run due and abandoned jobs in concurrent fast/slow lanes (adds optional
+              AIER_FAST_WORKERS, default 2, AIER_SLOW_WORKERS, default 2,
               AIER_RUNNER_IMAGE, default aier-runner:dev, and AIER_CODEX_AUTH_FILE,
               default ~/.codex/auth.json)
   pause       stop a ticket's work and turn off auto-merge on its PR (issue: ENG-12 or its ID)
@@ -37,8 +39,9 @@ const usage = `usage: aier migrate | serve | worker | pause|resume|cancel <issue
   pause-all   pause an entire installation (AIER_DATABASE_URL only)
   resume-all  resume an entire installation (AIER_DATABASE_URL only)
 
-serve, worker, pause, resume, and cancel need AIER_DATABASE_URL, AIER_LINEAR_TOKEN, AIER_GITHUB_APP_ID,
-AIER_GITHUB_INSTALLATION_ID, AIER_GITHUB_PRIVATE_KEY_FILE, and AIER_GITHUB_REPOSITORY (owner/name).`
+serve, worker, pause, resume, and cancel need AIER_DATABASE_URL, either AIER_LINEAR_TOKEN or
+AIER_LINEAR_CLIENT_ID+AIER_LINEAR_CLIENT_SECRET (optional AIER_LINEAR_REFRESH_TOKEN, AIER_LINEAR_SCOPES),
+AIER_GITHUB_APP_ID, AIER_GITHUB_INSTALLATION_ID, AIER_GITHUB_PRIVATE_KEY_FILE, and AIER_GITHUB_REPOSITORY (owner/name).`
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -82,9 +85,9 @@ func run(ctx context.Context, args []string) error {
 		fmt.Println(args[0] + ": done")
 		return nil
 	}
-	token := os.Getenv("AIER_LINEAR_TOKEN")
-	if token == "" {
-		return errors.New("AIER_LINEAR_TOKEN is required")
+	lc, err := linearClient()
+	if err != nil {
+		return err
 	}
 	gh, repo, err := gitHubApp()
 	if err != nil {
@@ -94,7 +97,7 @@ func run(ctx context.Context, args []string) error {
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	intake := &app.Intake{
 		Store:      store.Store{DB: db},
-		Linear:     linear.Client{Token: token, Endpoint: "https://api.linear.app/graphql", HTTP: &http.Client{Timeout: 10 * time.Second}},
+		Linear:     lc,
 		GitHub:     gh,
 		Repository: repo,
 		Agent: runner.Codex{
@@ -111,11 +114,58 @@ func run(ctx context.Context, args []string) error {
 		return nil
 	}
 	if args[0] == "worker" {
-		log.Info("working")
-		intake.Work(ctx)
+		fast, err := workerCount("AIER_FAST_WORKERS", 2)
+		if err != nil {
+			return err
+		}
+		slow, err := workerCount("AIER_SLOW_WORKERS", 2)
+		if err != nil {
+			return err
+		}
+		log.Info("working", "fast_workers", fast, "slow_workers", slow)
+		intake.WorkConcurrent(ctx, fast, slow)
 		return nil
 	}
 	return serve(ctx, db, intake, log)
+}
+
+func linearClient() (linear.Client, error) {
+	const endpoint = "https://api.linear.app/graphql"
+	httpClient := &http.Client{Timeout: 10 * time.Second}
+	id, secret := os.Getenv("AIER_LINEAR_CLIENT_ID"), os.Getenv("AIER_LINEAR_CLIENT_SECRET")
+	if id != "" || secret != "" {
+		if id == "" || secret == "" {
+			return linear.Client{}, errors.New("AIER_LINEAR_CLIENT_ID and AIER_LINEAR_CLIENT_SECRET must both be set")
+		}
+		return linear.Client{
+			TokenSource: &linear.OAuthTokenSource{
+				ClientID:     id,
+				ClientSecret: secret,
+				RefreshToken: os.Getenv("AIER_LINEAR_REFRESH_TOKEN"),
+				Scopes:       os.Getenv("AIER_LINEAR_SCOPES"),
+				HTTP:         httpClient,
+			},
+			Endpoint: endpoint,
+			HTTP:     httpClient,
+		}, nil
+	}
+	token := os.Getenv("AIER_LINEAR_TOKEN")
+	if token == "" {
+		return linear.Client{}, errors.New("AIER_LINEAR_TOKEN or AIER_LINEAR_CLIENT_ID/AIER_LINEAR_CLIENT_SECRET is required")
+	}
+	return linear.Client{Token: token, Endpoint: endpoint, HTTP: httpClient}, nil
+}
+
+func workerCount(name string, fallback int) (int, error) {
+	v := os.Getenv(name)
+	if v == "" {
+		return fallback, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 1 {
+		return 0, fmt.Errorf("%s must be a positive integer", name)
+	}
+	return n, nil
 }
 
 func gitHubApp() (*github.App, string, error) {

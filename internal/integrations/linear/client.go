@@ -13,9 +13,10 @@ import (
 
 // Client calls Linear's GraphQL API as the installed app.
 type Client struct {
-	Token    string // OAuth access token issued with actor=app
-	Endpoint string // https://api.linear.app/graphql
-	HTTP     *http.Client
+	Token       string      // OAuth access token issued with actor=app
+	TokenSource TokenSource // optional; when set, supplies (and refreshes) the bearer token
+	Endpoint    string      // https://api.linear.app/graphql
+	HTTP        *http.Client
 }
 
 // AckBody marks the acknowledgement, so a retry can find it among the session's activities.
@@ -176,38 +177,58 @@ func (c Client) ReadDelegation(ctx context.Context, issueID string) (Delegation,
 	return d, nil
 }
 
+func (c Client) bearerToken(ctx context.Context) (string, error) {
+	if c.TokenSource != nil {
+		return c.TokenSource.Token(ctx)
+	}
+	return c.Token, nil
+}
+
 func (c Client) do(ctx context.Context, query string, variables map[string]any, out any) error {
 	body, err := json.Marshal(map[string]any{"query": query, "variables": variables})
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.Endpoint, bytes.NewReader(body))
-	if err != nil {
-		return err
+	for attempt := range 2 {
+		token, err := c.bearerToken(ctx)
+		if err != nil {
+			return err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.Endpoint, bytes.NewReader(body))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := c.HTTP.Do(req)
+		if err != nil {
+			return err
+		}
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		resp.Body.Close()
+		if err != nil {
+			return err
+		}
+		if resp.StatusCode == http.StatusUnauthorized && attempt == 0 && c.TokenSource != nil {
+			if inv, ok := c.TokenSource.(interface{ Invalidate() }); ok {
+				inv.Invalidate()
+				continue
+			}
+		}
+		if resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("Linear API returned %s", resp.Status)
+		}
+		var envelope struct {
+			Data   json.RawMessage
+			Errors []struct{ Message string }
+		}
+		if err := json.Unmarshal(raw, &envelope); err != nil {
+			return fmt.Errorf("decode Linear response: %w", err)
+		}
+		if len(envelope.Errors) > 0 {
+			return fmt.Errorf("Linear API: %s", envelope.Errors[0].Message)
+		}
+		return json.Unmarshal(envelope.Data, out)
 	}
-	req.Header.Set("Authorization", "Bearer "+c.Token)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.HTTP.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("Linear API returned %s", resp.Status)
-	}
-	var envelope struct {
-		Data   json.RawMessage
-		Errors []struct{ Message string }
-	}
-	if err := json.Unmarshal(raw, &envelope); err != nil {
-		return fmt.Errorf("decode Linear response: %w", err)
-	}
-	if len(envelope.Errors) > 0 {
-		return fmt.Errorf("Linear API: %s", envelope.Errors[0].Message)
-	}
-	return json.Unmarshal(envelope.Data, out)
+	return errors.New("Linear API returned 401 Unauthorized")
 }

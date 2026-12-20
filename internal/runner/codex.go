@@ -19,11 +19,13 @@ import (
 )
 
 // Codex runs the Codex CLI in the runner image. The container sees only the
-// checkout and a copy of the model credential: no GitHub token, database, or
-// service secrets.
+// checkout and the model credential: no GitHub token, database, or service secrets.
+// Prefer APIKey over AuthFile so concurrent containers never share rotating OAuth refresh tokens.
 type Codex struct {
 	Image    string // e.g. aier-runner:dev, built from deploy/runner
-	AuthFile string // Codex auth.json, copied into each attempt
+	AuthFile string // Codex auth.json, copied into each attempt when APIKey is empty
+	APIKey   string // optional OPENAI_API_KEY passed via env (never argv or auth.json)
+	Network  string // optional Docker network name for egress-restricted attempts
 }
 
 // Result is an attempt's output.
@@ -152,15 +154,17 @@ func (c Codex) exec(ctx context.Context, dir, prompt, schema string) (string, []
 		return "", nil, err
 	}
 	defer os.RemoveAll(home)
-	auth, err := os.ReadFile(c.AuthFile)
-	if err != nil {
-		return "", nil, fmt.Errorf("read Codex credential: %w", err)
-	}
 	if err := os.MkdirAll(filepath.Join(home, ".codex"), 0o700); err != nil {
 		return "", nil, err
 	}
-	if err := os.WriteFile(filepath.Join(home, ".codex", "auth.json"), auth, 0o600); err != nil {
-		return "", nil, err
+	if c.APIKey == "" {
+		auth, err := os.ReadFile(c.AuthFile)
+		if err != nil {
+			return "", nil, fmt.Errorf("read Codex credential: %w", err)
+		}
+		if err := os.WriteFile(filepath.Join(home, ".codex", "auth.json"), auth, 0o600); err != nil {
+			return "", nil, err
+		}
 	}
 	args := []string{"exec", "--dangerously-bypass-approvals-and-sandbox", // the container is the sandbox
 		"--skip-git-repo-check", "--json", "-C", "/work", "-o", "/agent/summary.md"}
@@ -174,13 +178,15 @@ func (c Codex) exec(ctx context.Context, dir, prompt, schema string) (string, []
 	id := make([]byte, 6)
 	rand.Read(id)
 	name := "aier-attempt-" + hex.EncodeToString(id)
-	cmd := exec.CommandContext(ctx, "docker", "run", "--rm", "--name", name,
-		// Run as the service's own user, so files the agent writes stay ours.
-		"--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
-		"-e", "HOME=/agent", "-e", "CODEX_HOME=/agent/.codex",
-		"-v", dir+":/work", "-v", home+":/agent",
-		c.Image, "codex")
-	cmd.Args = append(append(cmd.Args, args...), prompt)
+	dockerArgs := c.dockerArgs(name, dir, home, os.Getuid(), os.Getgid())
+	dockerArgs = append(dockerArgs, "codex")
+	dockerArgs = append(dockerArgs, args...)
+	dockerArgs = append(dockerArgs, prompt)
+	cmd := exec.CommandContext(ctx, "docker", dockerArgs...)
+	if c.APIKey != "" {
+		// Inherit via environment so the secret never appears in docker's argv/ps output.
+		cmd.Env = append(os.Environ(), "OPENAI_API_KEY="+c.APIKey)
+	}
 	// Killing the docker client leaves the container running, so stop it by name.
 	cmd.Cancel = func() error {
 		exec.Command("docker", "kill", name).Run()
@@ -197,6 +203,26 @@ func (c Codex) exec(ctx context.Context, dir, prompt, schema string) (string, []
 	}
 	summary, _ := os.ReadFile(filepath.Join(home, "summary.md"))
 	return strings.TrimSpace(string(summary)), events.Bytes(), nil
+}
+
+func (c Codex) dockerArgs(name, dir, home string, uid, gid int) []string {
+	args := []string{
+		"run", "--rm", "--name", name,
+		// Drop all Linux capabilities and block privilege escalation inside the sandbox.
+		"--cap-drop", "ALL",
+		"--security-opt", "no-new-privileges",
+		// Run as the service's own user, so files the agent writes stay ours.
+		"--user", fmt.Sprintf("%d:%d", uid, gid),
+		"-e", "HOME=/agent", "-e", "CODEX_HOME=/agent/.codex",
+	}
+	if c.APIKey != "" {
+		args = append(args, "-e", "OPENAI_API_KEY")
+	}
+	if c.Network != "" {
+		args = append(args, "--network", c.Network)
+	}
+	args = append(args, "-v", dir+":/work", "-v", home+":/agent", c.Image)
+	return args
 }
 
 // diff stages everything the agent left, new files included, and returns it as a binary-safe patch.

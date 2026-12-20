@@ -33,8 +33,9 @@ const usage = `usage: aier migrate | serve | worker | report | pause|resume|canc
               optional AIER_LISTEN_ADDR, default :8080)
   worker      run due and abandoned jobs in concurrent fast/slow lanes (adds optional
               AIER_FAST_WORKERS, default 2, AIER_SLOW_WORKERS, default 2,
-              AIER_RUNNER_IMAGE, default aier-runner:dev, and AIER_CODEX_AUTH_FILE,
-              default ~/.codex/auth.json)
+              AIER_RUNNER_IMAGE, default aier-runner:dev, optional OPENAI_API_KEY
+              (preferred over AIER_CODEX_AUTH_FILE), AIER_RUNNER_NETWORK,
+              and AIER_CODEX_AUTH_FILE, default ~/.codex/auth.json)
   report      print pilot outcome summary for the first 20 delegated tickets (AIER_DATABASE_URL only)
   pause       stop a ticket's work and turn off auto-merge on its PR (issue: ENG-12 or its ID)
   resume      continue a paused ticket from its existing change, re-checking the PR head
@@ -114,6 +115,8 @@ func run(ctx context.Context, args []string) error {
 		Agent: runner.Codex{
 			Image:    envOr("AIER_RUNNER_IMAGE", "aier-runner:dev"),
 			AuthFile: envOr("AIER_CODEX_AUTH_FILE", filepath.Join(home, ".codex", "auth.json")),
+			APIKey:   os.Getenv("OPENAI_API_KEY"),
+			Network:  os.Getenv("AIER_RUNNER_NETWORK"),
 		},
 		Log: log,
 	}

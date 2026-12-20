@@ -81,3 +81,31 @@ func TestParseReviewOutcome(t *testing.T) {
 		}
 	}
 }
+
+func TestDockerArgsHardening(t *testing.T) {
+	c := Codex{Image: "aier-runner:dev", APIKey: "sk-secret-value", Network: "aier-egress"}
+	args := c.dockerArgs("aier-attempt-1", "/tmp/work", "/tmp/home", 1000, 1000)
+	joined := strings.Join(args, " ")
+
+	for _, want := range []string{
+		"--cap-drop ALL",
+		"--security-opt no-new-privileges",
+		"-e OPENAI_API_KEY",
+		"--network aier-egress",
+		"-v /tmp/work:/work",
+		"-v /tmp/home:/agent",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("dockerArgs missing %q: %s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "sk-secret-value") {
+		t.Fatalf("API key leaked into docker argv: %s", joined)
+	}
+
+	// Without APIKey or Network, neither flag should appear.
+	plain := strings.Join((Codex{Image: "aier-runner:dev"}).dockerArgs("aier-attempt-2", "/w", "/h", 1000, 1000), " ")
+	if strings.Contains(plain, "OPENAI_API_KEY") || strings.Contains(plain, "--network") {
+		t.Fatalf("unexpected optional flags in plain dockerArgs: %s", plain)
+	}
+}

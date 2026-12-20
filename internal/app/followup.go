@@ -43,7 +43,9 @@ func (a *Intake) followUp(ctx context.Context, job store.Job, p store.SessionPar
 	if pr.Merged || pr.State != "open" {
 		return a.Store.MarkFollowUpSkipped(ctx, job, "pr_not_open", ev.ID)
 	}
-	if pr.HeadSHA != ev.HeadSHA {
+	// A new commit invalidates old CI failure logs, whereas an unresolved review
+	// comment should still be addressed on the live PR branch head.
+	if ev.Kind == "ci_fix" && pr.HeadSHA != ev.HeadSHA {
 		return a.Store.MarkFollowUpSkipped(ctx, job, "stale_head", ev.ID)
 	}
 	count, err := a.Store.FollowUpCount(ctx, job.WorkflowID)

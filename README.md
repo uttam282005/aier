@@ -100,7 +100,7 @@ aier worker    # background job processor and container runner
 ### Provider setup
 
 - **GitHub App permissions:** `contents: write`, `pull_requests: write`, `checks: read`, `statuses: read`, `actions: read`, `metadata: read`. Do **not** grant `workflows` or `administration`.
-- **GitHub App webhook events:** `pull_request`, `check_run`, `pull_request_review_comment` → `POST /webhooks/github`.
+- **GitHub App webhook events:** `pull_request`, `check_run`, `pull_request_review`, `pull_request_review_comment` → `POST /webhooks/github`.
 - **Pilot repository:** enable auto-merge and require CI on the default branch. Ensure PR CI runs with limited credentials (no secrets or write permissions; explicit `permissions: contents: read` recommended).
 - **Linear webhook:** `POST /webhooks/linear` (Agent Session events). Only issues delegated to the app inside an allowed project are accepted. Set `authorized_actor_ids` on the Linear connection (empty fails closed) to allow Linear text commands (`pause`, `cancel`, `takeover`, `resume <id>`, `handback <id>`, `approve <id>`).
 

@@ -328,4 +328,44 @@ func TestFollowUpLoop(t *testing.T) {
 			t.Fatalf("PR after review fix = %+v (origHead=%s); want new head and auto-merge re-pinned", updated, origHead)
 		}
 	})
+
+	t.Run("queued review comment still runs after an earlier follow-up moves PR head", func(t *testing.T) {
+		pr := openPR("f8")
+		origHead := pr.HeadSHA
+		// First follow-up moves the PR head.
+		agent.reviewResult = runner.ReviewResult{
+			Outcome: runner.ReviewOutcome{Action: "fix_and_resolve", Reply: "First comment fixed.", Summary: "Fixed first."},
+			Patch:   "diff --git a/a.go b/a.go\n+first\n",
+		}
+		ev1 := github.FollowUpEvent{
+			InstallationID: "inst-1", Repository: "o/r", Kind: "review_fix",
+			ExternalID: "801", PRNumber: pr.Number, HeadSHA: origHead,
+			CommentID: 801, Author: "alice", Path: "a.go", Context: "First comment.",
+		}
+		if err := intake.ReceiveFollowUp(ctx, githubConn, "rev-f8-1", ev1); err != nil {
+			t.Fatal(err)
+		}
+		drain()
+		afterFirst, _ := gh.pr("aier/f8")
+		if afterFirst.HeadSHA == origHead {
+			t.Fatal("expected first follow-up to move head")
+		}
+		// Second comment was posted on origHead before first pushed, and must still run on afterFirst.HeadSHA.
+		agent.reviewResult = runner.ReviewResult{
+			Outcome: runner.ReviewOutcome{Action: "fix_and_resolve", Reply: "Second comment fixed.", Summary: "Fixed second."},
+			Patch:   "diff --git a/a.go b/a.go\n+second\n",
+		}
+		ev2 := github.FollowUpEvent{
+			InstallationID: "inst-1", Repository: "o/r", Kind: "review_fix",
+			ExternalID: "802", PRNumber: pr.Number, HeadSHA: origHead,
+			CommentID: 802, Author: "alice", Path: "a.go", Context: "Second comment.",
+		}
+		if err := intake.ReceiveFollowUp(ctx, githubConn, "rev-f8-2", ev2); err != nil {
+			t.Fatal(err)
+		}
+		drain()
+		if !slices.Contains(gh.resolvedThreads, "PRRT_801") || !slices.Contains(gh.resolvedThreads, "PRRT_802") {
+			t.Fatalf("resolvedThreads = %v; want both PRRT_801 and PRRT_802", gh.resolvedThreads)
+		}
+	})
 }

@@ -168,11 +168,11 @@ func (g *fakeGitHub) GetPullRequest(_ context.Context, _ string, number int) (gi
 	return *g.prs[number], nil
 }
 
-func (g *fakeGitHub) UpdateBranch(_ context.Context, _ string, number int, expectedHeadSHA string) error {
+func (g *fakeGitHub) UpdateBranch(_ context.Context, _ string, number int, expectedHeadSHA string) (string, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.updatedBranches = append(g.updatedBranches, fmt.Sprintf("%d:%s", number, expectedHeadSHA))
-	return nil
+	return "merged-base-" + expectedHeadSHA, nil
 }
 
 func (g *fakeGitHub) EnableAutoMerge(_ context.Context, nodeID, headSHA string) error {

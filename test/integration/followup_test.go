@@ -444,6 +444,7 @@ func TestFollowUpLoop(t *testing.T) {
 
 		gh.mu.Lock()
 		got := slices.Clone(gh.updatedBranches)
+		gh.prs[pr.Number].HeadSHA = "merged-base-" + pr.HeadSHA
 		gh.prs[pr.Number].MergeableState = "clean"
 		gh.updatedBranches = nil
 		gh.mu.Unlock()
@@ -453,7 +454,7 @@ func TestFollowUpLoop(t *testing.T) {
 			t.Fatalf("updatedBranches = %v; want %v", got, want)
 		}
 
-		// Clean branch must not call UpdateBranch.
+		// Clean branch at the UpdateBranch SHA must neither call UpdateBranch nor flag human_code_detected.
 		if _, err := db.ExecContext(ctx, `UPDATE jobs SET ready_at = now() WHERE id = $1`, jobID); err != nil {
 			t.Fatal(err)
 		}
@@ -463,6 +464,13 @@ func TestFollowUpLoop(t *testing.T) {
 		gh.mu.Unlock()
 		if len(after) != 0 {
 			t.Fatalf("updatedBranches on clean PR = %v; want empty", after)
+		}
+		var humanDetected bool
+		if err := db.QueryRowContext(ctx, `SELECT human_code_detected FROM changes WHERE pr_number = $1`, pr.Number).Scan(&humanDetected); err != nil {
+			t.Fatal(err)
+		}
+		if humanDetected {
+			t.Fatal("automatic UpdateBranch commit was falsely flagged as human_code_detected")
 		}
 	})
 }

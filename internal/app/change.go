@@ -39,7 +39,7 @@ type CodeHost interface {
 	FindPullRequest(ctx context.Context, repo, branch string) (github.PullRequest, bool, error)
 	CreatePullRequest(ctx context.Context, repo string, pr github.NewPullRequest) (github.PullRequest, error)
 	GetPullRequest(ctx context.Context, repo string, number int) (github.PullRequest, error)
-	UpdateBranch(ctx context.Context, repo string, number int, expectedHeadSHA string) error
+	UpdateBranch(ctx context.Context, repo string, number int, expectedHeadSHA string) (string, error)
 	EnableAutoMerge(ctx context.Context, nodeID, headSHA string) error
 	DisableAutoMerge(ctx context.Context, nodeID string) error
 	Merge(ctx context.Context, repo string, number int, headSHA string) error
@@ -367,10 +367,18 @@ func (a *Intake) watch(ctx context.Context, job store.Job, p store.SessionParams
 		}
 	}
 	if pr.State == "open" && pr.MergeableState == "behind" {
+		var newHead string
 		if err := a.Store.Guard(ctx, job, func() error {
-			return a.GitHub.UpdateBranch(ctx, c.Repository, c.PRNumber, pr.HeadSHA)
+			var uerr error
+			newHead, uerr = a.GitHub.UpdateBranch(ctx, c.Repository, c.PRNumber, pr.HeadSHA)
+			return uerr
 		}); err != nil {
 			return err
+		}
+		if newHead != "" {
+			if err := a.Store.SetChangeHeadSHA(ctx, job.WorkflowID, newHead); err != nil {
+				return err
+			}
 		}
 	}
 	delay := 2 * time.Minute

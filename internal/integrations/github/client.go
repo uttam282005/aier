@@ -176,14 +176,18 @@ func (a *App) GetPullRequest(ctx context.Context, repo string, number int) (Pull
 }
 
 // UpdateBranch asks GitHub to merge the latest base branch into the PR head
-// when it is behind under a strict up-to-date branch protection rule.
-func (a *App) UpdateBranch(ctx context.Context, repo string, number int, expectedHeadSHA string) error {
+// when it is behind under a strict up-to-date branch protection rule, returning
+// the new head SHA when GitHub includes it.
+func (a *App) UpdateBranch(ctx context.Context, repo string, number int, expectedHeadSHA string) (string, error) {
 	var body any
 	if expectedHeadSHA != "" {
 		body = map[string]string{"expected_head_sha": expectedHeadSHA}
 	}
-	var out struct{}
-	return a.rest(ctx, http.MethodPut, fmt.Sprintf("/repos/%s/pulls/%d/update-branch", repo, number), body, &out)
+	var out struct {
+		SHA string `json:"sha"`
+	}
+	err := a.rest(ctx, http.MethodPut, fmt.Sprintf("/repos/%s/pulls/%d/update-branch", repo, number), body, &out)
+	return out.SHA, err
 }
 
 // DefaultBranch returns the branch PRs merge into.

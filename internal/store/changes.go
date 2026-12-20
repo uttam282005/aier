@@ -186,6 +186,16 @@ func (s Store) SetIssueIdentifier(ctx context.Context, workflowID, identifier st
 	return err
 }
 
+// SetChangeHeadSHA records a new head SHA produced by the service itself
+// (such as an automatic branch update) so watch does not treat it as a human push.
+func (s Store) SetChangeHeadSHA(ctx context.Context, workflowID, headSHA string) error {
+	if headSHA == "" {
+		return nil
+	}
+	_, err := s.DB.ExecContext(ctx, `UPDATE changes SET head_sha = $2 WHERE workflow_id = $1`, workflowID, headSHA)
+	return err
+}
+
 // MarkHumanCodeDetected flags that a non-agent commit was observed on the PR branch.
 func (s Store) MarkHumanCodeDetected(ctx context.Context, workflowID string) error {
 	_, err := s.DB.ExecContext(ctx, `UPDATE changes SET human_code_detected = true WHERE workflow_id = $1 AND NOT human_code_detected`, workflowID)

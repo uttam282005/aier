@@ -78,7 +78,7 @@ func TestApp(t *testing.T) {
 		"GET /repos/o/r/pulls?head=o%3Aaier%2FAIR-2&state=all": "[" + open + "]",
 		"GET /repos/o/r/pulls?head=o%3Anone&state=all":         "[]",
 		"GET /repos/o/r/pulls/3":                               merged,
-		"PUT /repos/o/r/pulls/3/update-branch":                 `{"message":"Updating pull request branch."}`,
+		"PUT /repos/o/r/pulls/3/update-branch":                 `{"message":"Updating pull request branch.","sha":"updated-sha"}`,
 		"POST /graphql":                                        `{"errors":[{"message":"Pull request is in clean status"}]}`,
 	})
 
@@ -86,8 +86,8 @@ func TestApp(t *testing.T) {
 	if err != nil || !found || pr.NodeID != "PR_3" || pr.HeadSHA != "abc" || pr.Merged || pr.MergeSHA != "" || pr.MergeableState != "behind" {
 		t.Fatalf("find open PR: %+v %t %v (an unmerged PR must not report GitHub's test merge SHA)", pr, found, err)
 	}
-	if err := app.UpdateBranch(ctx, "o/r", 3, "abc"); err != nil {
-		t.Fatalf("UpdateBranch: %v", err)
+	if sha, err := app.UpdateBranch(ctx, "o/r", 3, "abc"); err != nil || sha != "updated-sha" {
+		t.Fatalf("UpdateBranch: sha=%q err=%v", sha, err)
 	}
 	if _, found, err := app.FindPullRequest(ctx, "o/r", "none"); err != nil || found {
 		t.Fatalf("missing PR: found=%t err=%v", found, err)

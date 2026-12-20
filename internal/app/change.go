@@ -54,6 +54,23 @@ type Agent interface {
 	RunReview(ctx context.Context, dir, prompt string) (runner.ReviewResult, error)
 }
 
+// repoForIssue returns the GitHub repository mapped to the issue's Linear
+// project, falling back to the default Repository when unmapped.
+func (a *Intake) repoForIssue(ctx context.Context, p store.SessionParams) (string, error) {
+	d, err := a.Linear.ReadDelegation(ctx, p.IssueID)
+	if err != nil {
+		return "", err
+	}
+	repo, found, err := a.Store.ProjectRepository(ctx, p.ConnectionID, d.ProjectID)
+	if err != nil {
+		return "", err
+	}
+	if found {
+		return repo, nil
+	}
+	return a.Repository, nil
+}
+
 // plan has the agent assess the ticket against the code before any change,
 // then posts the intended behavior and acceptance criteria, a question, a
 // smaller scope, or the reason to hand the ticket back.
@@ -62,6 +79,10 @@ func (a *Intake) plan(ctx context.Context, job store.Job, p store.SessionParams)
 		return a.stop(ctx, job, p, "plan_failed", fmt.Sprintf("Planning failed %d times, so I stopped. An operator can check the worker log.", maxTries))
 	}
 	issue, err := a.Linear.ReadIssue(ctx, p.IssueID)
+	if err != nil {
+		return err
+	}
+	repo, err := a.repoForIssue(ctx, p)
 	if err != nil {
 		return err
 	}
@@ -78,7 +99,7 @@ func (a *Intake) plan(ctx context.Context, job store.Job, p store.SessionParams)
 		return err
 	}
 	defer os.RemoveAll(dir)
-	if _, err := a.GitHub.Checkout(ctx, a.Repository, dir, "HEAD"); err != nil {
+	if _, err := a.GitHub.Checkout(ctx, repo, dir, "HEAD"); err != nil {
 		return err
 	}
 	plan, err := a.Agent.Plan(ctx, dir, runner.PlanPrompt(issue.Identifier, issue.Title, issue.Description, conversation))
@@ -117,6 +138,10 @@ func (a *Intake) attempt(ctx context.Context, job store.Job, p store.SessionPara
 	if err != nil {
 		return err
 	}
+	repo, err := a.repoForIssue(ctx, p)
+	if err != nil {
+		return err
+	}
 	scope, err := a.Store.AcceptedScope(ctx, job.WorkflowID)
 	if err != nil {
 		return err
@@ -133,7 +158,7 @@ func (a *Intake) attempt(ctx context.Context, job store.Job, p store.SessionPara
 		return err
 	}
 	defer os.RemoveAll(dir)
-	base, err := a.GitHub.Checkout(ctx, a.Repository, dir, "HEAD")
+	base, err := a.GitHub.Checkout(ctx, repo, dir, "HEAD")
 	if err != nil {
 		return err
 	}
@@ -148,7 +173,7 @@ func (a *Intake) attempt(ctx context.Context, job store.Job, p store.SessionPara
 		return a.stop(ctx, job, p, result, msg)
 	}
 	attempt := store.Attempt{BaseSHA: base, Patch: res.Patch, Summary: res.Summary, Usage: res.Usage}
-	return a.Store.CompleteAttempt(ctx, job, p, attempt, a.Repository, "aier/"+strings.ToLower(issue.Identifier))
+	return a.Store.CompleteAttempt(ctx, job, p, attempt, repo, "aier/"+strings.ToLower(issue.Identifier))
 }
 
 // stop tells the session why the work stopped and suspends the workflow.

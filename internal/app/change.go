@@ -373,7 +373,11 @@ func (a *Intake) watch(ctx context.Context, job store.Job, p store.SessionParams
 			return err
 		}
 	}
-	return a.Store.DeferJob(ctx, job, 2*time.Minute)
+	delay := 2 * time.Minute
+	if pr.State == "open" && pr.MergeableState == "unknown" {
+		delay = 15 * time.Second
+	}
+	return a.Store.DeferJob(ctx, job, delay)
 }
 
 // completeChange confirms the merge with GitHub, then posts the evidence,

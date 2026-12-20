@@ -37,9 +37,9 @@ flowchart LR
 | 1 | Go bootstrap & durable Linear intake | Complete |
 | 2 | Plan → isolated PR → auto-merge → Done, pause/resume/cancel, installation pause | Complete (verified live) |
 | 3 | CI & review follow-up loop, stale-head safety, budgets, privileged-config gate | Complete (verified live) |
-| 4 | Linear commands, actor auth, suspension IDs, consequential-change approvals | Planned |
-| 5 | Deployable pilot, OAuth refresh, observability, egress isolation | Planned |
-| 6 | Twenty-ticket pilot evaluation | Planned |
+| 4 | Linear commands, actor auth, suspension IDs, consequential-change approvals | Complete (verified live) |
+| 5 | Deploy manifests, concurrent worker lanes, OAuth renewal, `/metrics`, backup/restore | Complete (pilot wiring ready) |
+| 6 | Twenty-ticket pilot evaluation (`aier report`) | Ready to run |
 
 ## Quickstart
 
@@ -68,8 +68,9 @@ aier worker    # background job processor and container runner
 | Command | Description |
 | --- | --- |
 | `aier migrate` | Apply database migrations (`AIER_DATABASE_URL` only). Safe to rerun or run concurrently. |
-| `aier serve` | Receive webhooks on `POST /webhooks/linear` and `POST /webhooks/github`. |
-| `aier worker` | Run due and recovered jobs, including planning, coding, and follow-up attempts. |
+| `aier serve` | Receive webhooks on `POST /webhooks/linear` and `POST /webhooks/github`; expose `/healthz`, `/readyz`, `/metrics`. |
+| `aier worker` | Run due and recovered jobs in concurrent fast/slow lanes (`AIER_FAST_WORKERS`/`AIER_SLOW_WORKERS`). |
+| `aier report` | Print the pilot outcome summary for the first 20 delegated tickets (`AIER_DATABASE_URL` only). |
 | `aier pause <issue>` | Pause a ticket, cancel any running container, disable PR auto-merge, and report in Linear. |
 | `aier resume <issue>` | Resume a paused ticket, re-check the PR head, and re-enable auto-merge. |
 | `aier cancel <issue>` | Stop a ticket permanently (leaves the PR open). |
@@ -84,7 +85,9 @@ aier worker    # background job processor and container runner
 | --- | --- | --- | --- |
 | `AIER_DATABASE_URL` | All commands | — | PostgreSQL connection URL |
 | `AIER_LISTEN_ADDR` | `serve` | `:8080` | HTTP listen address |
-| `AIER_LINEAR_TOKEN` | `serve`, `worker`, ticket control | — | OAuth access token issued with `actor=app` |
+| `AIER_LINEAR_TOKEN` | `serve`, `worker`, ticket control | — | Static OAuth token issued with `actor=app` (or use client credentials below) |
+| `AIER_LINEAR_CLIENT_ID` / `_SECRET` | Optional alternative | — | Automatic `client_credentials` or `refresh_token` renewal (`AIER_LINEAR_REFRESH_TOKEN`, `AIER_LINEAR_SCOPES`) |
+| `AIER_FAST_WORKERS` / `AIER_SLOW_WORKERS` | `worker` | `2` / `2` | Fast control/watch lane vs. slow plan/attempt/publish lane |
 | `AIER_LINEAR_WEBHOOK_SECRET` | `serve` | — | Linear webhook signing secret |
 | `AIER_GITHUB_APP_ID` | `serve`, `worker`, ticket control | — | GitHub App ID |
 | `AIER_GITHUB_INSTALLATION_ID` | `serve`, `worker`, ticket control | — | App installation ID |
@@ -99,7 +102,7 @@ aier worker    # background job processor and container runner
 - **GitHub App permissions:** `contents: write`, `pull_requests: write`, `checks: read`, `statuses: read`, `actions: read`, `metadata: read`. Do **not** grant `workflows` or `administration`.
 - **GitHub App webhook events:** `pull_request`, `check_run`, `pull_request_review_comment` → `POST /webhooks/github`.
 - **Pilot repository:** enable auto-merge and require CI on the default branch. Ensure PR CI runs with limited credentials (no secrets or write permissions; explicit `permissions: contents: read` recommended).
-- **Linear webhook:** `POST /webhooks/linear` (Agent Session events). Only issues delegated to the app inside an allowed project are accepted.
+- **Linear webhook:** `POST /webhooks/linear` (Agent Session events). Only issues delegated to the app inside an allowed project are accepted. Set `authorized_actor_ids` on the Linear connection (empty fails closed) to allow Linear text commands (`pause`, `cancel`, `takeover`, `resume <id>`, `handback <id>`, `approve <id>`).
 
 Until setup tooling exists, register the workspace and installation in SQL:
 

@@ -201,7 +201,7 @@ func (c Codex) exec(ctx context.Context, dir, prompt, schema string) (string, []
 
 // diff stages everything the agent left, new files included, and returns it as a binary-safe patch.
 func diff(ctx context.Context, dir string) (string, error) {
-	for _, args := range [][]string{{"add", "-A"}, {"diff", "--cached", "--binary"}} {
+	for _, args := range [][]string{{"add", "-A"}, {"diff", "--cached", "--binary", "--src-prefix=a/", "--dst-prefix=b/"}} {
 		cmd := exec.CommandContext(ctx, "git", args...)
 		cmd.Dir = dir
 		out, err := cmd.Output()

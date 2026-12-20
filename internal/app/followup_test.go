@@ -14,6 +14,7 @@ func TestTouchesPrivilegedConfig(t *testing.T) {
 		{"diff --git a/.github/CODEOWNERS b/.github/CODEOWNERS\n", true},
 		{"diff --git a/renovate.json b/renovate.json\n", true},
 		{"diff --git a/.gitlab-ci.yml b/.gitlab-ci.yml\n", true},
+		{"diff --git c/.github/workflows/ci.yml i/.github/workflows/ci.yml\n", true},
 		{"diff --git a/docs/ci.md b/docs/ci.md\n+mention .github/workflows/ci.yml\n", false},
 	}
 	for _, tc := range cases {

@@ -196,13 +196,23 @@ func touchesPrivilegedConfig(patch string) (string, bool) {
 			continue
 		}
 		for _, raw := range fields[2:4] {
-			p := strings.TrimPrefix(strings.TrimPrefix(raw, "a/"), "b/")
+			p := stripDiffPrefix(raw)
 			if isPrivilegedPath(p) {
 				return p, true
 			}
 		}
 	}
 	return "", false
+}
+
+// stripDiffPrefix removes standard (a/, b/) and git mnemonic (c/, i/, w/, o/) diff prefixes.
+func stripDiffPrefix(raw string) string {
+	for _, prefix := range []string{"a/", "b/", "c/", "i/", "w/", "o/"} {
+		if strings.HasPrefix(raw, prefix) {
+			return strings.TrimPrefix(raw, prefix)
+		}
+	}
+	return raw
 }
 
 func isPrivilegedPath(p string) bool {

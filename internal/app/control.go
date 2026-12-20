@@ -64,9 +64,9 @@ func ClassifyConsequential(patch string) (kind, reason string, ok bool) {
 			file, isMigration, isSensitive = "", false, false
 			fields := strings.Fields(line)
 			if len(fields) >= 4 {
-				p := strings.TrimPrefix(fields[3], "b/")
+				p := stripDiffPrefix(fields[3])
 				if p == "/dev/null" {
-					p = strings.TrimPrefix(fields[2], "a/")
+					p = stripDiffPrefix(fields[2])
 				}
 				file = path.Clean(p)
 				isMigration = (strings.HasPrefix(file, "migrations/") || strings.Contains(file, "/migrations/")) && strings.HasSuffix(file, ".sql")

@@ -1,6 +1,9 @@
 package app
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestParseCommand(t *testing.T) {
 	for _, tc := range []struct {
@@ -127,6 +130,12 @@ func TestClassifyConsequential(t *testing.T) {
 			wantOK:   true,
 			wantKind: "breaking_or_access_change",
 		},
+		{
+			name:     "mnemonic prefix migration DROP TABLE",
+			patch:    "diff --git c/backend/migrations/999_drop.sql i/backend/migrations/999_drop.sql\n+++ i/backend/migrations/999_drop.sql\n+DROP TABLE IF EXISTS tmp;\n",
+			wantOK:   true,
+			wantKind: "data_migration",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			kind, reason, ok := ClassifyConsequential(tc.patch)
@@ -135,6 +144,9 @@ func TestClassifyConsequential(t *testing.T) {
 			}
 			if tc.wantOK && (kind != tc.wantKind || reason == "") {
 				t.Fatalf("got (%q, %q), want kind %q with non-empty reason", kind, reason, tc.wantKind)
+			}
+			if strings.Contains(reason, "i/backend/") {
+				t.Fatalf("mnemonic prefix leaked into reason: %q", reason)
 			}
 		})
 	}

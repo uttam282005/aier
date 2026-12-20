@@ -93,6 +93,9 @@ func (a *App) Token(ctx context.Context) (string, error) {
 		ExpiresAt time.Time `json:"expires_at"`
 	}
 	if err := a.call(ctx, jwt, http.MethodPost, "/app/installations/"+a.InstallationID+"/access_tokens", nil, &out); err != nil {
+		if isRevokedTokenErr(err) {
+			return "", fmt.Errorf("installation token: %w: %v", ErrRevoked, err)
+		}
 		return "", fmt.Errorf("installation token: %w", err)
 	}
 	a.token, a.expires = out.Token, out.ExpiresAt
@@ -260,7 +263,13 @@ func (a *App) call(ctx context.Context, token, method, path string, in, out any)
 	if resp.StatusCode/100 != 2 {
 		var e struct{ Message string }
 		_ = json.Unmarshal(raw, &e)
-		return fmt.Errorf("GitHub %s %s: %s %s", method, strings.SplitN(path, "?", 2)[0], resp.Status, e.Message)
+		return &apiError{
+			Method:  method,
+			Path:    strings.SplitN(path, "?", 2)[0],
+			Status:  resp.Status,
+			Code:    resp.StatusCode,
+			Message: e.Message,
+		}
 	}
 	return json.Unmarshal(raw, out)
 }

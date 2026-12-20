@@ -1,0 +1,121 @@
+# Pilot Docker Compose stack for aier.
+#
+# Copy .env.example (or create .env with the AIER_* variables listed in README.md)
+# into this directory before running:
+#   docker compose -f deploy/docker-compose.yml up -d
+#
+# Required image: build the aier binary image (e.g. AIER_IMAGE=aier:dev) and
+# the isolated coding runner image before starting:
+#   docker build -t aier-runner:dev deploy/runner
+#
+# Expected .env variables (do not commit .env):
+#   POSTGRES_USER=aier
+#   POSTGRES_PASSWORD=<strong-random-password>
+#   POSTGRES_DB=aier
+#   AIER_DATABASE_URL=postgresql://aier:<strong-random-password>@postgres:5432/aier?sslmode=disable
+#   AIER_LINEAR_TOKEN=...
+#   AIER_LINEAR_WEBHOOK_SECRET=...
+#   AIER_GITHUB_APP_ID=...
+#   AIER_GITHUB_INSTALLATION_ID=...
+#   AIER_GITHUB_PRIVATE_KEY_FILE=/run/secrets/github-app.pem
+#   AIER_GITHUB_REPOSITORY=owner/name
+#   AIER_GITHUB_WEBHOOK_SECRET=...
+#   AIER_RUNNER_IMAGE=aier-runner:dev
+#   AIER_CODEX_AUTH_FILE=/run/secrets/codex-auth.json
+#   AIER_LISTEN_ADDR=:8080
+
+services:
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-aier}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-aier}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-aier} -d $${POSTGRES_DB:-aier}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - backend
+
+  migrate:
+    image: ${AIER_IMAGE:-aier:dev}
+    command: ["migrate"]
+    env_file: .env
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+    user: "65532:65532"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - backend
+
+  serve:
+    image: ${AIER_IMAGE:-aier:dev}
+    command: ["serve"]
+    env_file: .env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      - "${AIER_HTTP_PORT:-8080}:8080"
+    volumes:
+      - ${GITHUB_KEY_HOST_PATH:?set GITHUB_KEY_HOST_PATH in .env}:/run/secrets/github-app.pem:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/readyz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    user: "65532:65532"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - backend
+
+  worker:
+    image: ${AIER_IMAGE:-aier:dev}
+    command: ["worker"]
+    env_file: .env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    volumes:
+      - ${GITHUB_KEY_HOST_PATH:?set GITHUB_KEY_HOST_PATH in .env}:/run/secrets/github-app.pem:ro
+      - ${CODEX_AUTH_HOST_PATH:?set CODEX_AUTH_HOST_PATH in .env}:/run/secrets/codex-auth.json:ro
+      # WARNING: Mounting /var/run/docker.sock gives the worker control over the
+      # host Docker daemon so it can spawn aier-runner:dev attempt containers.
+      # For pilot isolation:
+      #   1. Run rootless Docker or a dedicated remote Docker daemon/VM for attempts.
+      #   2. Match the worker's user/group to the docker socket GID instead of root.
+      #   3. Restrict outbound egress from spawned runner containers to the model
+      #      API endpoint only (see deploy/runner/README.md). Runner containers must
+      #      never join this compose `backend` network or reach `postgres`.
+      - /var/run/docker.sock:/var/run/docker.sock
+      # Scratch directory shared between the worker and spawned attempt containers
+      # must resolve to the same host path inside the Docker daemon.
+      - ${TMPDIR:-/tmp}:${TMPDIR:-/tmp}
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - backend
+
+volumes:
+  pgdata:
+
+networks:
+  backend:
+    driver: bridge

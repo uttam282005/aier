@@ -184,6 +184,27 @@ func (s Store) MarkFollowUpDone(ctx context.Context, eventID string) error {
 	return err
 }
 
+// WorkflowTokens sums recorded input and output token usage across all attempts for a workflow.
+func (s Store) WorkflowTokens(ctx context.Context, workflowID string) (inputTokens, outputTokens int64, err error) {
+	err = s.DB.QueryRowContext(ctx, `
+		SELECT
+			COALESCE(SUM(CASE
+				WHEN jsonb_typeof(usage->'input_tokens') = 'number'
+				 AND (usage->>'input_tokens') ~ '^[0-9]+$'
+				THEN (usage->>'input_tokens')::bigint
+				ELSE 0
+			END), 0),
+			COALESCE(SUM(CASE
+				WHEN jsonb_typeof(usage->'output_tokens') = 'number'
+				 AND (usage->>'output_tokens') ~ '^[0-9]+$'
+				THEN (usage->>'output_tokens')::bigint
+				ELSE 0
+			END), 0)
+		FROM attempts
+		WHERE workflow_id = $1`, workflowID).Scan(&inputTokens, &outputTokens)
+	return inputTokens, outputTokens, err
+}
+
 func attemptKey(kind, workflowID, attemptID string) string {
 	if attemptID == "" {
 		return kind + ":" + workflowID

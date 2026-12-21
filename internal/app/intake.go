@@ -63,10 +63,11 @@ type Intake struct {
 	GitHubFor func(installationID string) CodeHost // optional per-installation GitHub resolver
 	Agent     Agent
 	// shortcut: one pilot repository for every ticket; map it per Linear project when a second repository joins.
-	Repository string
-	LeasePoll  time.Duration // how often long jobs verify their lease is still held; default leasePoll
-	Log        *slog.Logger
-	wg         sync.WaitGroup
+	Repository      string
+	MaxTicketTokens int64         // optional per-ticket token cap for follow-up runs; 0 means unlimited
+	LeasePoll       time.Duration // how often long jobs verify their lease is still held; default leasePoll
+	Log             *slog.Logger
+	wg              sync.WaitGroup
 }
 
 func (a *Intake) linear(connectionID string) Linear {
@@ -146,6 +147,9 @@ func (a *Intake) execute(job store.Job, ok bool, claimErr error) {
 		return
 	}
 	log := a.Log.With("job", job.ID, "kind", job.Kind, "attempt", job.Attempts)
+	if job.WorkflowID != "" {
+		log = log.With("workflow", job.WorkflowID)
+	}
 	timeout := jobTimeout
 	if t, ok := longJobs[job.Kind]; ok {
 		timeout = t

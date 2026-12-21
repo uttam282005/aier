@@ -76,6 +76,10 @@ aier worker    # background job processor and container runner
 | `aier cancel <issue>` | Stop a ticket permanently (leaves the PR open). |
 | `aier pause-all [id]` | Pause an entire installation without changing individual tickets (`AIER_DATABASE_URL` only). |
 | `aier resume-all [id]` | Resume a paused installation (`AIER_DATABASE_URL` only). |
+| `aier setup-linear <org> <project>` | Register/update a Linear connection and allowed project (`AIER_DATABASE_URL` only). |
+| `aier setup-github <gh-inst-id> [inst-id]` | Register a GitHub App installation connection (`AIER_DATABASE_URL` only). |
+| `aier map-repo <project> <owner/name>` | Map a Linear project ID to a GitHub repository (`AIER_DATABASE_URL` only). |
+| `aier allow-actor <actor-id>` | Authorize a Linear actor UUID for text commands (`AIER_DATABASE_URL` only). |
 
 `<issue>` accepts a Linear identifier (e.g. `ENG-12`) or issue UUID.
 
@@ -97,6 +101,8 @@ aier worker    # background job processor and container runner
 | `AIER_RUNNER_IMAGE` | `worker` | `aier-runner:dev` | Container image for coding attempts |
 | `OPENAI_API_KEY` | Optional (recommended) | — | Passed to runner containers via env (never argv or `auth.json`) to avoid rotating OAuth tokens |
 | `AIER_RUNNER_NETWORK` | Optional | — | Docker network name for egress-restricted runner containers |
+| `AIER_SCRATCH_DIR` | Optional | OS temp dir | Disk-backed parent dir for per-attempt scratch homes (stale dirs `>1h` swept on worker start) |
+| `AIER_MAX_TICKET_TOKENS` | Optional | `0` (unlimited) | Per-ticket token cap enforced before follow-up coding attempts |
 | `AIER_CODEX_AUTH_FILE` | `worker` | `~/.codex/auth.json` | Fallback credential copied per attempt when `OPENAI_API_KEY` is unset |
 
 ### Provider setup
@@ -106,16 +112,13 @@ aier worker    # background job processor and container runner
 - **Pilot repository:** enable auto-merge and require CI on the default branch. Ensure PR CI runs with limited credentials (no secrets or write permissions; explicit `permissions: contents: read` recommended).
 - **Linear webhook:** `POST /webhooks/linear` (Agent Session events). Only issues delegated to the app inside an allowed project are accepted. Set `authorized_actor_ids` on the Linear connection (empty fails closed) to allow Linear text commands (`pause`, `cancel`, `takeover`, `resume <id>`, `handback <id>`, `approve <id>`).
 
-Until setup tooling exists, register the workspace and installation in SQL:
+Register the workspace, GitHub App installation, repository mapping, and authorized operator(s) using the onboarding CLI (all commands are idempotent and only need `AIER_DATABASE_URL`):
 
-```sql
-WITH i AS (INSERT INTO installations DEFAULT VALUES RETURNING id)
-INSERT INTO integration_connections (installation_id, provider, role, external_account_id, allowed_project_ids)
-SELECT id, 'linear', 'tracker', '<Linear organization ID>', '{<Linear project ID>}' FROM i;
-
-INSERT INTO integration_connections (installation_id, provider, role, external_account_id)
-SELECT installation_id, 'github', 'code_host', '<GitHub App installation ID>'
-FROM integration_connections WHERE provider = 'linear';
+```sh
+aier setup-linear <linear-org-id> <linear-project-id>
+aier setup-github <github-app-installation-id>
+aier map-repo <linear-project-id> <owner/name>
+aier allow-actor <linear-actor-uuid>
 ```
 
 ## Verify with a disposable PostgreSQL cluster

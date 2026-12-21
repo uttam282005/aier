@@ -59,6 +59,16 @@ func (a *Intake) followUp(ctx context.Context, job store.Job, p store.SessionPar
 		}
 		return a.Store.CompleteFollowUpNoCode(ctx, job, "budget_exhausted", ev.ID, "escalate", "", ev.Replied, true)
 	}
+	if a.MaxTicketTokens > 0 {
+		inTok, outTok, err := a.Store.WorkflowTokens(ctx, job.WorkflowID)
+		if err != nil {
+			return err
+		}
+		if total := inTok + outTok; total >= a.MaxTicketTokens {
+			msg := fmt.Sprintf("I reached the token budget (%d/%d tokens) on %s and stopped. Please review the remaining failure or comment.", total, a.MaxTicketTokens, pr.URL)
+			return a.stopFollowUp(ctx, job, p, ev, "token_budget_exceeded", msg)
+		}
+	}
 	issue, err := a.linear(p.ConnectionID).ReadIssue(ctx, p.IssueID)
 	if err != nil {
 		return err

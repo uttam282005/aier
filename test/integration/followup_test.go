@@ -473,4 +473,35 @@ func TestFollowUpLoop(t *testing.T) {
 			t.Fatal("automatic UpdateBranch commit was falsely flagged as human_code_detected")
 		}
 	})
+
+	t.Run("stops follow-up when token budget is exceeded", func(t *testing.T) {
+		pr := openPR("f11")
+		if _, err := db.ExecContext(ctx, `UPDATE attempts SET usage = '{"input_tokens": 900, "output_tokens": 200}'::jsonb
+			WHERE workflow_id = (SELECT workflow_id FROM changes WHERE pr_number = $1)`, pr.Number); err != nil {
+			t.Fatal(err)
+		}
+		prev := intake.MaxTicketTokens
+		intake.MaxTicketTokens = 1000
+		defer func() { intake.MaxTicketTokens = prev }()
+
+		ev := github.FollowUpEvent{
+			InstallationID: "inst-1", Repository: "o/r", Kind: "ci_fix",
+			ExternalID: "1101", PRNumber: pr.Number, HeadSHA: pr.HeadSHA,
+			Context: "ci failed",
+		}
+		if err := intake.ReceiveFollowUp(ctx, githubConn, "ci-f11-1", ev); err != nil {
+			t.Fatal(err)
+		}
+		drain()
+
+		var result string
+		if err := db.QueryRowContext(ctx, `SELECT result FROM jobs WHERE kind = 'run_followup'
+			AND workflow_id = (SELECT workflow_id FROM changes WHERE pr_number = $1)
+			ORDER BY created_at DESC LIMIT 1`, pr.Number).Scan(&result); err != nil {
+			t.Fatal(err)
+		}
+		if result != "token_budget_exceeded" {
+			t.Fatalf("follow-up result = %q; want token_budget_exceeded", result)
+		}
+	})
 }

@@ -36,7 +36,8 @@ const usage = `usage: aier migrate | serve | worker | report | pause|resume|canc
                 AIER_FAST_WORKERS, default 2, AIER_SLOW_WORKERS, default 2,
                 AIER_RUNNER_IMAGE, default aier-runner:dev, optional OPENAI_API_KEY
                 (preferred over AIER_CODEX_AUTH_FILE), AIER_RUNNER_NETWORK,
-                AIER_SCRATCH_DIR, and AIER_CODEX_AUTH_FILE, default ~/.codex/auth.json)
+                AIER_SCRATCH_DIR, AIER_MAX_TICKET_TOKENS, and AIER_CODEX_AUTH_FILE,
+                default ~/.codex/auth.json)
   report        print pilot outcome summary for the first 20 delegated tickets (AIER_DATABASE_URL only)
   pause         stop a ticket's work and turn off auto-merge on its PR (issue: ENG-12 or its ID)
   resume        continue a paused ticket from its existing change, re-checking the PR head
@@ -119,15 +120,20 @@ func run(ctx context.Context, args []string) error {
 		return err
 	}
 	ghReg := &github.AppRegistry{Default: gh}
+	maxTokens, err := optionalNonNegativeInt64("AIER_MAX_TICKET_TOKENS")
+	if err != nil {
+		return err
+	}
 	home, _ := os.UserHomeDir()
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	intake := &app.Intake{
-		Store:      store.Store{DB: db},
-		Linear:     lc,
-		LinearFor:  func(connectionID string) app.Linear { return reg.For(connectionID) },
-		GitHub:     gh,
-		GitHubFor:  func(installationID string) app.CodeHost { return ghReg.For(installationID) },
-		Repository: repo,
+		Store:           store.Store{DB: db},
+		Linear:          lc,
+		LinearFor:       func(connectionID string) app.Linear { return reg.For(connectionID) },
+		GitHub:          gh,
+		GitHubFor:       func(installationID string) app.CodeHost { return ghReg.For(installationID) },
+		Repository:      repo,
+		MaxTicketTokens: maxTokens,
 		Agent: runner.Codex{
 			Image:      envOr("AIER_RUNNER_IMAGE", "aier-runner:dev"),
 			AuthFile:   envOr("AIER_CODEX_AUTH_FILE", filepath.Join(home, ".codex", "auth.json")),
@@ -200,6 +206,18 @@ func workerCount(name string, fallback int) (int, error) {
 	n, err := strconv.Atoi(v)
 	if err != nil || n < 1 {
 		return 0, fmt.Errorf("%s must be a positive integer", name)
+	}
+	return n, nil
+}
+
+func optionalNonNegativeInt64(name string) (int64, error) {
+	v := os.Getenv(name)
+	if v == "" {
+		return 0, nil
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("%s must be a non-negative integer", name)
 	}
 	return n, nil
 }

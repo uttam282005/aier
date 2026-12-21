@@ -1,0 +1,10 @@
+.git
+.env
+.env.*
+dev-notes
+backups
+bin
+*.pem
+*.dump
+*.log
+docs

@@ -271,7 +271,11 @@ func serve(ctx context.Context, db *sql.DB, intake *app.Intake, log *slog.Logger
 	}
 	addr := os.Getenv("AIER_LISTEN_ADDR")
 	if addr == "" {
-		addr = ":8080"
+		if port := os.Getenv("PORT"); port != "" {
+			addr = ":" + port
+		} else {
+			addr = ":8080"
+		}
 	}
 	mux := http.NewServeMux()
 	mux.Handle("POST /webhooks/linear", ingress.Linear([]byte(secret), intake.Store.LinearConnection, intake.ReceiveLinearSession, log))

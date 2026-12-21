@@ -1,0 +1,4 @@
+{$AIER_DOMAIN} {
+	encode zstd gzip
+	reverse_proxy serve:8080
+}

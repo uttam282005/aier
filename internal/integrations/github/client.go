@@ -281,11 +281,12 @@ func (a *App) call(ctx context.Context, token, method, path string, in, out any)
 		var e struct{ Message string }
 		_ = json.Unmarshal(raw, &e)
 		return &apiError{
-			Method:  method,
-			Path:    strings.SplitN(path, "?", 2)[0],
-			Status:  resp.Status,
-			Code:    resp.StatusCode,
-			Message: e.Message,
+			Method:     method,
+			Path:       strings.SplitN(path, "?", 2)[0],
+			Status:     resp.Status,
+			Code:       resp.StatusCode,
+			Message:    e.Message,
+			RetryDelay: parseRetryDelay(resp.StatusCode, resp.Header, time.Now()),
 		}
 	}
 	return json.Unmarshal(raw, out)

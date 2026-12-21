@@ -115,10 +115,11 @@ func run(ctx context.Context, args []string) error {
 		GitHub:     gh,
 		Repository: repo,
 		Agent: runner.Codex{
-			Image:    envOr("AIER_RUNNER_IMAGE", "aier-runner:dev"),
-			AuthFile: envOr("AIER_CODEX_AUTH_FILE", filepath.Join(home, ".codex", "auth.json")),
-			APIKey:   os.Getenv("OPENAI_API_KEY"),
-			Network:  os.Getenv("AIER_RUNNER_NETWORK"),
+			Image:      envOr("AIER_RUNNER_IMAGE", "aier-runner:dev"),
+			AuthFile:   envOr("AIER_CODEX_AUTH_FILE", filepath.Join(home, ".codex", "auth.json")),
+			APIKey:     os.Getenv("OPENAI_API_KEY"),
+			Network:    os.Getenv("AIER_RUNNER_NETWORK"),
+			ScratchDir: os.Getenv("AIER_SCRATCH_DIR"),
 		},
 		Log: log,
 	}
@@ -137,6 +138,11 @@ func run(ctx context.Context, args []string) error {
 		slow, err := workerCount("AIER_SLOW_WORKERS", 2)
 		if err != nil {
 			return err
+		}
+		if n, serr := runner.SweepOrphanScratchDirs(os.Getenv("AIER_SCRATCH_DIR"), time.Hour); serr != nil {
+			log.Warn("sweep orphan scratch dirs failed", "error", serr)
+		} else if n > 0 {
+			log.Info("swept orphan scratch dirs", "count", n)
 		}
 		log.Info("working", "fast_workers", fast, "slow_workers", slow)
 		intake.WorkConcurrent(ctx, fast, slow)

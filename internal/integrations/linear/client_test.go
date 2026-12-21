@@ -3,12 +3,14 @@ package linear_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/uttam282005/aier/internal/integrations/linear"
 )
@@ -170,5 +172,19 @@ func TestReadActivityActor(t *testing.T) {
 	id, err := c.ReadActivityActor(context.Background(), "act-1")
 	if err != nil || id != "u-42" {
 		t.Fatalf("ReadActivityActor = %q, %v; want u-42, nil", id, err)
+	}
+}
+
+func TestRateLimitError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "45")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+	c := linear.Client{Token: "tok", Endpoint: srv.URL, HTTP: srv.Client()}
+	err := c.Acknowledge(context.Background(), "s-1")
+	var rl interface{ RetryAfter() time.Duration }
+	if !errors.As(err, &rl) || rl.RetryAfter() != 45*time.Second {
+		t.Fatalf("expected RetryAfter=45s, got err=%v", err)
 	}
 }

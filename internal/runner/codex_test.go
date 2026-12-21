@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLastUsage(t *testing.T) {
@@ -126,5 +127,33 @@ func TestRemoveTempTreeRemovesReadOnlyGoCache(t *testing.T) {
 	removeTempTree(root)
 	if _, err := os.Stat(root); !os.IsNotExist(err) {
 		t.Fatalf("removeTempTree left %s behind: err=%v", root, err)
+	}
+}
+
+func TestSweepOrphanScratchDirs(t *testing.T) {
+	parent := t.TempDir()
+	oldDir := filepath.Join(parent, "aier-agent-home-old")
+	freshDir := filepath.Join(parent, "aier-agent-home-fresh")
+	otherDir := filepath.Join(parent, "unrelated-old")
+	for _, d := range []string{oldDir, freshDir, otherDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	twoHoursAgo := time.Now().Add(-2 * time.Hour)
+	_ = os.Chtimes(oldDir, twoHoursAgo, twoHoursAgo)
+	_ = os.Chtimes(otherDir, twoHoursAgo, twoHoursAgo)
+
+	removed, err := SweepOrphanScratchDirs(parent, time.Hour)
+	if err != nil || removed != 1 {
+		t.Fatalf("SweepOrphanScratchDirs = %d, %v; want 1, nil", removed, err)
+	}
+	if _, err := os.Stat(oldDir); !os.IsNotExist(err) {
+		t.Fatalf("expected %s to be removed", oldDir)
+	}
+	for _, keep := range []string{freshDir, otherDir} {
+		if _, err := os.Stat(keep); err != nil {
+			t.Fatalf("expected %s to be kept: %v", keep, err)
+		}
 	}
 }

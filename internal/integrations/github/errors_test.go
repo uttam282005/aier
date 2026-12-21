@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -103,5 +104,29 @@ func TestRevokedDetectionOnRESTEndpoint(t *testing.T) {
 				t.Fatalf("error leaked installation token: %v", err)
 			}
 		})
+	}
+}
+
+func TestRateLimitRetryAfter(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/app/installations/77/access_tokens" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"token": "tok", "expires_at": time.Now().Add(time.Hour)})
+			return
+		}
+		w.Header().Set("Retry-After", "30")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_ = json.NewEncoder(w).Encode(map[string]string{"message": "rate limit exceeded"})
+	}))
+	defer srv.Close()
+
+	app := &github.App{ID: "12", Key: key, InstallationID: "77", API: srv.URL, HTTP: srv.Client()}
+	_, err = app.DefaultBranch(context.Background(), "owner/repo")
+	var rl interface{ RetryAfter() time.Duration }
+	if !errors.As(err, &rl) || rl.RetryAfter() != 30*time.Second {
+		t.Fatalf("expected RetryAfter=30s, got err=%v", err)
 	}
 }

@@ -16,16 +16,18 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 )
 
 // Codex runs the Codex CLI in the runner image. The container sees only the
 // checkout and the model credential: no GitHub token, database, or service secrets.
 // Prefer APIKey over AuthFile so concurrent containers never share rotating OAuth refresh tokens.
 type Codex struct {
-	Image    string // e.g. aier-runner:dev, built from deploy/runner
-	AuthFile string // Codex auth.json, copied into each attempt when APIKey is empty
-	APIKey   string // optional OPENAI_API_KEY passed via env (never argv or auth.json)
-	Network  string // optional Docker network name for egress-restricted attempts
+	Image      string // e.g. aier-runner:dev, built from deploy/runner
+	AuthFile   string // Codex auth.json, copied into each attempt when APIKey is empty
+	APIKey     string // optional OPENAI_API_KEY passed via env (never argv or auth.json)
+	Network    string // optional Docker network name for egress-restricted attempts
+	ScratchDir string // optional parent dir for per-attempt scratch homes (defaults to os.TempDir())
 }
 
 // Result is an attempt's output.
@@ -149,7 +151,7 @@ func parsePlan(s string) (p Plan, err error) {
 // exec runs Codex in the runner image and returns its final message and
 // JSONL events. A non-empty schema constrains the final message.
 func (c Codex) exec(ctx context.Context, dir, prompt, schema string) (string, []byte, error) {
-	home, err := os.MkdirTemp("", "aier-agent-home-")
+	home, err := os.MkdirTemp(c.ScratchDir, "aier-agent-home-")
 	if err != nil {
 		return "", nil, err
 	}
@@ -203,6 +205,37 @@ func (c Codex) exec(ctx context.Context, dir, prompt, schema string) (string, []
 	}
 	summary, _ := os.ReadFile(filepath.Join(home, "summary.md"))
 	return strings.TrimSpace(string(summary)), events.Bytes(), nil
+}
+
+// SweepOrphanScratchDirs removes stale aier-agent-home-* and aier-attempt-*
+// directories older than maxAge from dir (or os.TempDir() if empty). It uses
+// removeTempTree so read-only Go module caches are cleaned cleanly.
+func SweepOrphanScratchDirs(dir string, maxAge time.Duration) (int, error) {
+	if dir == "" {
+		dir = os.TempDir()
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0, err
+	}
+	cutoff := time.Now().Add(-maxAge)
+	removed := 0
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if !strings.HasPrefix(name, "aier-agent-home-") && !strings.HasPrefix(name, "aier-attempt-") {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil || info.ModTime().After(cutoff) {
+			continue
+		}
+		removeTempTree(filepath.Join(dir, name))
+		removed++
+	}
+	return removed, nil
 }
 
 // removeTempTree deletes a container scratch directory even when Go's module

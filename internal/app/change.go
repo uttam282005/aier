@@ -494,8 +494,7 @@ func (a *Intake) halt(ctx context.Context, job store.Job, p store.SessionParams,
 			msg += fmt.Sprintf(" Hand back with `handback %s`.", susID)
 		}
 	}
-	// shortcut: a lost response can repeat the report on retry; it is rare and harmless.
-	if err := a.linear(p.ConnectionID).Respond(ctx, p.SessionID, msg); err != nil {
+	if err := a.postOnce(ctx, job, p, a.linear(p.ConnectionID).Respond, msg); err != nil {
 		return err
 	}
 	return a.Store.CompleteControl(ctx, job)
@@ -513,8 +512,7 @@ func (a *Intake) resumeNote(ctx context.Context, job store.Job, p store.SessionP
 	if changed {
 		post, msg = a.linear(p.ConnectionID).Respond, "Resumed. Re-checking the pull request."
 	}
-	// shortcut: a lost response can repeat the note on retry; it is rare and harmless.
-	if err := post(ctx, p.SessionID, msg); err != nil {
+	if err := a.postOnce(ctx, job, p, post, msg); err != nil {
 		return err
 	}
 	return a.Store.CompleteControl(ctx, job)

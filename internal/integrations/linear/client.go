@@ -8,8 +8,21 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 )
+
+// RateLimitError is returned when Linear responds with HTTP 429.
+type RateLimitError struct {
+	Status     string
+	RetryDelay time.Duration
+}
+
+func (e *RateLimitError) Error() string { return "Linear API returned " + e.Status }
+
+// RetryAfter implements the optional retry-delay interface checked by workers.
+func (e *RateLimitError) RetryAfter() time.Duration { return e.RetryDelay }
 
 // Client calls Linear's GraphQL API as the installed app.
 type Client struct {
@@ -248,6 +261,13 @@ func (c Client) do(ctx context.Context, query string, variables map[string]any, 
 				inv.Invalidate()
 				continue
 			}
+		}
+		if resp.StatusCode == http.StatusTooManyRequests {
+			var delay time.Duration
+			if secs, perr := strconv.Atoi(strings.TrimSpace(resp.Header.Get("Retry-After"))); perr == nil && secs > 0 {
+				delay = time.Duration(secs) * time.Second
+			}
+			return &RateLimitError{Status: resp.Status, RetryDelay: delay}
 		}
 		if resp.StatusCode != http.StatusOK {
 			return fmt.Errorf("Linear API returned %s", resp.Status)

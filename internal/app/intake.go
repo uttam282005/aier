@@ -189,10 +189,42 @@ func (a *Intake) execute(job store.Job, ok bool, claimErr error) {
 			return
 		}
 	}
-	log.Warn("job failed, will retry", "error", err)
-	if err := a.Store.RetryJob(ctx, job, err, backoff(job.Attempts)); err != nil {
+	delay := retryDelay(job.Attempts, err)
+	log.Warn("job failed, will retry", "error", err, "retry_in", delay)
+	if err := a.Store.RetryJob(ctx, job, err, delay); err != nil {
 		log.Error("record job retry", "error", err) // the lease expires and the job becomes claimable again
 	}
+}
+
+const maxRetryDelay = 10 * time.Minute
+
+func retryDelay(attempts int, err error) time.Duration {
+	delay := backoff(attempts)
+	var rl interface{ RetryAfter() time.Duration }
+	if errors.As(err, &rl) {
+		if d := rl.RetryAfter(); d > delay {
+			delay = d
+		}
+	}
+	if delay > maxRetryDelay {
+		delay = maxRetryDelay
+	}
+	return delay
+}
+
+// postOnce posts body to Linear via post, checking Posted first on retries so
+// a lost HTTP response never produces duplicate messages.
+func (a *Intake) postOnce(ctx context.Context, job store.Job, p store.SessionParams, post func(context.Context, string, string) error, body string) error {
+	if job.Attempts > 1 {
+		posted, err := a.linear(p.ConnectionID).Posted(ctx, p.SessionID, body)
+		if err != nil {
+			return err
+		}
+		if posted {
+			return nil
+		}
+	}
+	return post(ctx, p.SessionID, body)
 }
 
 // watchLease cancels ctx promptly when a pause or cancel clears the job's
@@ -290,7 +322,6 @@ func (a *Intake) acknowledge(ctx context.Context, job store.Job, p store.Session
 
 // assess decides whether intake may work on the issue: it must be delegated
 // to this app, in an allowed project. Mentions and other projects get a reply.
-// shortcut: a lost response can repeat the reply on retry; it is rare and harmless.
 func (a *Intake) assess(ctx context.Context, job store.Job, p store.SessionParams) error {
 	lc := a.linear(p.ConnectionID)
 	d, err := lc.ReadDelegation(ctx, p.IssueID)
@@ -310,7 +341,7 @@ func (a *Intake) assess(ctx context.Context, job store.Job, p store.SessionParam
 		reply = delegationReplies[lifecycle]
 	}
 	if reply != "" {
-		if err := lc.Respond(ctx, p.SessionID, reply); err != nil {
+		if err := a.postOnce(ctx, job, p, lc.Respond, reply); err != nil {
 			return err
 		}
 	}
@@ -319,7 +350,6 @@ func (a *Intake) assess(ctx context.Context, job store.Job, p store.SessionParam
 
 // answer replies to a follow-up message. A reply older than Linear's stale
 // window is skipped, like a late acknowledgement.
-// shortcut: a lost response can repeat the reply on retry; it is rare and harmless.
 func (a *Intake) answer(ctx context.Context, job store.Job, p store.SessionParams) error {
 	if job.Age > staleAfter {
 		a.Log.Warn("skipped stale answer", "job", job.ID, "age", job.Age)
@@ -337,7 +367,7 @@ func (a *Intake) answer(ctx context.Context, job store.Job, p store.SessionParam
 		case p.Replan: // a thought, so the session stays active while the plan runs
 			post, reply = lc.Think, replanThought
 		}
-		if err := post(ctx, p.SessionID, reply); err != nil {
+		if err := a.postOnce(ctx, job, p, post, reply); err != nil {
 			return err
 		}
 	}

@@ -26,22 +26,27 @@ import (
 )
 
 const usage = `usage: aier migrate | serve | worker | report | pause|resume|cancel <issue> | pause-all|resume-all [installation-id]
+       aier setup-linear <org-id> <project-id> | setup-github <gh-inst-id> [inst-id] | map-repo <project-id> <owner/name> | allow-actor <actor-id>
 
-  migrate     apply database migrations (AIER_DATABASE_URL)
-  serve       receive webhooks and expose /healthz, /readyz, /metrics
-              (adds AIER_LINEAR_WEBHOOK_SECRET, AIER_GITHUB_WEBHOOK_SECRET,
-              optional AIER_LISTEN_ADDR, default :8080)
-  worker      run due and abandoned jobs in concurrent fast/slow lanes (adds optional
-              AIER_FAST_WORKERS, default 2, AIER_SLOW_WORKERS, default 2,
-              AIER_RUNNER_IMAGE, default aier-runner:dev, optional OPENAI_API_KEY
-              (preferred over AIER_CODEX_AUTH_FILE), AIER_RUNNER_NETWORK,
-              and AIER_CODEX_AUTH_FILE, default ~/.codex/auth.json)
-  report      print pilot outcome summary for the first 20 delegated tickets (AIER_DATABASE_URL only)
-  pause       stop a ticket's work and turn off auto-merge on its PR (issue: ENG-12 or its ID)
-  resume      continue a paused ticket from its existing change, re-checking the PR head
-  cancel      stop a ticket for good
-  pause-all   pause an entire installation (AIER_DATABASE_URL only)
-  resume-all  resume an entire installation (AIER_DATABASE_URL only)
+  migrate       apply database migrations (AIER_DATABASE_URL)
+  serve         receive webhooks and expose /healthz, /readyz, /metrics
+                (adds AIER_LINEAR_WEBHOOK_SECRET, AIER_GITHUB_WEBHOOK_SECRET,
+                optional AIER_LISTEN_ADDR, default :8080)
+  worker        run due and abandoned jobs in concurrent fast/slow lanes (adds optional
+                AIER_FAST_WORKERS, default 2, AIER_SLOW_WORKERS, default 2,
+                AIER_RUNNER_IMAGE, default aier-runner:dev, optional OPENAI_API_KEY
+                (preferred over AIER_CODEX_AUTH_FILE), AIER_RUNNER_NETWORK,
+                AIER_SCRATCH_DIR, and AIER_CODEX_AUTH_FILE, default ~/.codex/auth.json)
+  report        print pilot outcome summary for the first 20 delegated tickets (AIER_DATABASE_URL only)
+  pause         stop a ticket's work and turn off auto-merge on its PR (issue: ENG-12 or its ID)
+  resume        continue a paused ticket from its existing change, re-checking the PR head
+  cancel        stop a ticket for good
+  pause-all     pause an entire installation (AIER_DATABASE_URL only)
+  resume-all    resume an entire installation (AIER_DATABASE_URL only)
+  setup-linear  register/update a Linear connection and allowed project (AIER_DATABASE_URL only)
+  setup-github  register a GitHub App installation connection (AIER_DATABASE_URL only)
+  map-repo      map a Linear project ID to a GitHub repository owner/name (AIER_DATABASE_URL only)
+  allow-actor   authorize a Linear actor UUID for text commands (AIER_DATABASE_URL only)
 
 serve, worker, pause, resume, and cancel need AIER_DATABASE_URL, either AIER_LINEAR_TOKEN or
 AIER_LINEAR_CLIENT_ID+AIER_LINEAR_CLIENT_SECRET (optional AIER_LINEAR_REFRESH_TOKEN, AIER_LINEAR_SCOPES),
@@ -63,7 +68,11 @@ func run(ctx context.Context, args []string) error {
 	}
 	control := len(args) == 2 && (args[0] == "pause" || args[0] == "resume" || args[0] == "cancel")
 	installControl := (len(args) == 1 || len(args) == 2) && (args[0] == "pause-all" || args[0] == "resume-all")
-	if !control && !installControl && (len(args) != 1 || (args[0] != "migrate" && args[0] != "serve" && args[0] != "worker" && args[0] != "report")) {
+	onboarding := len(args) >= 2 && ((args[0] == "setup-linear" && len(args) == 3) ||
+		(args[0] == "setup-github" && (len(args) == 2 || len(args) == 3)) ||
+		(args[0] == "map-repo" && len(args) == 3) ||
+		(args[0] == "allow-actor" && len(args) == 2))
+	if !control && !installControl && !onboarding && (len(args) != 1 || (args[0] != "migrate" && args[0] != "serve" && args[0] != "worker" && args[0] != "report")) {
 		return errors.New(usage)
 	}
 	db, err := openDB()
@@ -97,6 +106,9 @@ func run(ctx context.Context, args []string) error {
 		fmt.Println(args[0] + ": done")
 		return nil
 	}
+	if onboarding {
+		return runOnboarding(ctx, store.Store{DB: db}, args)
+	}
 	lc, err := linearClient()
 	if err != nil {
 		return err
@@ -106,6 +118,7 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	ghReg := &github.AppRegistry{Default: gh}
 	home, _ := os.UserHomeDir()
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	intake := &app.Intake{
@@ -113,6 +126,7 @@ func run(ctx context.Context, args []string) error {
 		Linear:     lc,
 		LinearFor:  func(connectionID string) app.Linear { return reg.For(connectionID) },
 		GitHub:     gh,
+		GitHubFor:  func(installationID string) app.CodeHost { return ghReg.For(installationID) },
 		Repository: repo,
 		Agent: runner.Codex{
 			Image:      envOr("AIER_RUNNER_IMAGE", "aier-runner:dev"),
@@ -269,4 +283,36 @@ func serve(ctx context.Context, db *sql.DB, intake *app.Intake, log *slog.Logger
 	err := srv.Shutdown(shutdown)
 	intake.Wait() // let in-flight acknowledgements record their outcome
 	return err
+}
+
+func runOnboarding(ctx context.Context, s store.Store, args []string) error {
+	switch args[0] {
+	case "setup-linear":
+		instID, connID, err := s.SetupLinear(ctx, args[1], args[2])
+		if err != nil {
+			return err
+		}
+		fmt.Printf("installation_id=%s connection_id=%s project_id=%s\n", instID, connID, args[2])
+	case "setup-github":
+		instID := ""
+		if len(args) == 3 {
+			instID = args[2]
+		}
+		connID, err := s.SetupGitHub(ctx, instID, args[1])
+		if err != nil {
+			return err
+		}
+		fmt.Printf("connection_id=%s github_installation_id=%s\n", connID, args[1])
+	case "map-repo":
+		if err := s.MapProjectRepository(ctx, args[1], args[2]); err != nil {
+			return err
+		}
+		fmt.Printf("mapped project_id=%s repository=%s\n", args[1], args[2])
+	case "allow-actor":
+		if err := s.AllowActor(ctx, "", args[1]); err != nil {
+			return err
+		}
+		fmt.Printf("authorized actor_id=%s\n", args[1])
+	}
+	return nil
 }

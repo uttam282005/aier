@@ -60,6 +60,7 @@ type Intake struct {
 	Linear    Linear
 	LinearFor func(connectionID string) Linear // optional per-connection Linear resolver
 	GitHub    CodeHost
+	GitHubFor func(installationID string) CodeHost // optional per-installation GitHub resolver
 	Agent     Agent
 	// shortcut: one pilot repository for every ticket; map it per Linear project when a second repository joins.
 	Repository string
@@ -75,6 +76,16 @@ func (a *Intake) linear(connectionID string) Linear {
 		}
 	}
 	return a.Linear
+}
+
+// GitHubClient returns the CodeHost for installationID, falling back to GitHub.
+func (a *Intake) GitHubClient(installationID string) CodeHost {
+	if a.GitHubFor != nil {
+		if g := a.GitHubFor(installationID); g != nil {
+			return g
+		}
+	}
+	return a.GitHub
 }
 
 // ReceiveLinearSession is the ingress receiver. It commits the delivery, then

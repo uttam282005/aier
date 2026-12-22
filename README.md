@@ -43,6 +43,32 @@ flowchart LR
 
 ## Quickstart
 
+### Self-host in 5 minutes (Docker Compose + GHCR)
+
+Pre-built images are published to GHCR on release tags (`ghcr.io/uttam282005/aier:latest` and `ghcr.io/uttam282005/aier-runner:latest`).
+
+```sh
+# 1. Interactive setup wizard (checks prereqs, generates secrets, writes .env)
+./deploy/init.sh
+
+# 2. Optional: 1-click GitHub App creation via Manifest flow (writes App ID + .pem + webhook secret)
+aier init-github --url https://aier.example.com --env-file .env
+
+# 3. Create isolated runner network (blocks RFC1918 + cloud metadata)
+sudo ./deploy/runner/setup-egress.sh --apply
+
+# 4. Start Postgres, run migrations automatically, serve (+ Caddy TLS), and worker
+docker compose --env-file .env -f deploy/docker-compose.yml --profile tls up -d
+
+# 5. Register Linear workspace, GitHub installation, repo mapping, and operator
+docker compose --env-file .env -f deploy/docker-compose.yml run --rm migrate setup-linear <org-id> <project-id>
+docker compose --env-file .env -f deploy/docker-compose.yml run --rm migrate setup-github <gh-inst-id>
+docker compose --env-file .env -f deploy/docker-compose.yml run --rm migrate map-repo <project-id> <owner/name>
+docker compose --env-file .env -f deploy/docker-compose.yml run --rm migrate allow-actor <linear-actor-uuid>
+```
+
+See [.env.example](.env.example) for all configuration options, or [deploy/gcp/README.md](deploy/gcp/README.md) for the split Cloud Run + locked-down runner VM setup.
+
 ### Build and test
 
 Requires Go 1.22+. The default suite needs no external accounts; PostgreSQL integration tests run when `AIER_TEST_DATABASE_URL` is set.

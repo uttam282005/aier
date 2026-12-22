@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"flag"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -21,11 +22,12 @@ import (
 	"github.com/uttam282005/aier/internal/integrations/linear"
 	"github.com/uttam282005/aier/internal/report"
 	"github.com/uttam282005/aier/internal/runner"
+	"github.com/uttam282005/aier/internal/setup"
 	"github.com/uttam282005/aier/internal/store"
 	"github.com/uttam282005/aier/migrations"
 )
 
-const usage = `usage: aier migrate | serve | worker | report | pause|resume|cancel <issue> | pause-all|resume-all [installation-id]
+const usage = `usage: aier migrate | serve | worker | report | init-github [flags] | pause|resume|cancel <issue> | pause-all|resume-all [installation-id]
        aier setup-linear <org-id> <project-id> | setup-github <gh-inst-id> [inst-id] | map-repo <project-id> <owner/name> | allow-actor <actor-id>
 
   migrate       apply database migrations (AIER_DATABASE_URL)
@@ -39,6 +41,8 @@ const usage = `usage: aier migrate | serve | worker | report | pause|resume|canc
                 AIER_SCRATCH_DIR, AIER_MAX_TICKET_TOKENS, and AIER_CODEX_AUTH_FILE,
                 default ~/.codex/auth.json)
   report        print pilot outcome summary for the first 20 delegated tickets (AIER_DATABASE_URL only)
+  init-github   create a GitHub App via 1-click Manifest flow (no DB required)
+                flags: --url, --org, --name, --out-dir, --env-file, --addr
   pause         stop a ticket's work and turn off auto-merge on its PR (issue: ENG-12 or its ID)
   resume        continue a paused ticket from its existing change, re-checking the PR head
   cancel        stop a ticket for good
@@ -66,6 +70,9 @@ func run(ctx context.Context, args []string) error {
 	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
 		fmt.Println(usage)
 		return nil
+	}
+	if len(args) >= 1 && args[0] == "init-github" {
+		return runInitGitHub(ctx, args[1:])
 	}
 	control := len(args) == 2 && (args[0] == "pause" || args[0] == "resume" || args[0] == "cancel")
 	installControl := (len(args) == 1 || len(args) == 2) && (args[0] == "pause-all" || args[0] == "resume-all")
@@ -335,6 +342,36 @@ func runOnboarding(ctx context.Context, s store.Store, args []string) error {
 			return err
 		}
 		fmt.Printf("authorized actor_id=%s\n", args[1])
+	}
+	return nil
+}
+
+func runInitGitHub(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("init-github", flag.ContinueOnError)
+	publicURL := fs.String("url", "", "public base HTTPS URL (e.g. https://aier.example.com)")
+	org := fs.String("org", "", "optional GitHub organization slug")
+	name := fs.String("name", "", "optional GitHub App name")
+	outDir := fs.String("out-dir", ".", "directory where github-app.pem is written (mode 0600)")
+	envFile := fs.String("env-file", "", "optional .env file to update with AIER_GITHUB_* keys")
+	addr := fs.String("addr", "127.0.0.1:8787", "local listen address for setup UI")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	creds, err := setup.RunManifestServer(ctx, *addr, setup.ManifestConfig{
+		AppName:   *name,
+		Org:       *org,
+		PublicURL: *publicURL,
+		OutDir:    *outDir,
+		EnvFile:   *envFile,
+	})
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Created GitHub App %q (AIER_GITHUB_APP_ID=%d)\n", creds.Slug, creds.AppID)
+	fmt.Printf("Private key written (mode 0600): %s\n", creds.PEMPath)
+	fmt.Printf("Install the App on your repository/repositories: %s\n", creds.InstallURL)
+	if *envFile != "" {
+		fmt.Printf("Updated %s with AIER_GITHUB_APP_ID, AIER_GITHUB_PRIVATE_KEY_FILE, and AIER_GITHUB_WEBHOOK_SECRET.\n", *envFile)
 	}
 	return nil
 }

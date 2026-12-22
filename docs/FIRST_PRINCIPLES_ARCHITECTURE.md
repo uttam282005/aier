@@ -531,6 +531,6 @@ Don't just read—try designing these on paper and check where `aier`'s current 
 
 *Further reading in this repository:*
 - Domain glossary: [CONTEXT.md](file:///home/uttam/dev/aier/CONTEXT.md)
-- System design & decisions: [SYSTEM_DESIGN.md](file:///home/uttam/dev/aier/SYSTEM_DESIGN.md), [PRODUCT_DECISIONS.md](file:///home/uttam/dev/aier/PRODUCT_DECISIONS.md)
+- Product decisions: [PRODUCT_DECISIONS.md](file:///home/uttam/dev/aier/PRODUCT_DECISIONS.md)
 - Runner isolation & egress: [deploy/runner/README.md](file:///home/uttam/dev/aier/deploy/runner/README.md)
 - Backup, restore, and reconciliation: [deploy/backup-restore.md](file:///home/uttam/dev/aier/deploy/backup-restore.md), [deploy/reconcile.sql](file:///home/uttam/dev/aier/deploy/reconcile.sql)

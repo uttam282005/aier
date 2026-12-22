@@ -188,7 +188,6 @@ Each integration test creates and drops its own schema. Embedded SQL migrations 
 - [Upgrading and rollback](deploy/UPGRADE.md)
 - [Changelog](CHANGELOG.md)
 - [Implementation plan](IMPLEMENTATION_PLAN.md)
-- [System design](SYSTEM_DESIGN.md)
 - [Product decisions](PRODUCT_DECISIONS.md)
 - [Repository layout](REPO_LAYOUT.md)
 - [Domain language](CONTEXT.md)

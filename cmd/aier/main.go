@@ -29,9 +29,12 @@ import (
 	"github.com/uttam282005/aier/migrations"
 )
 
+var version = "dev"
+
 const usage = `usage: aier migrate | serve | worker | report | doctor | check-repo <owner/name> | init-github [flags] | init-linear [flags]
        aier pause|resume|cancel <issue> | pause-all|resume-all [installation-id]
        aier setup-linear <org-id> <project-id> | setup-github <gh-inst-id> [inst-id] | map-repo <project-id> <owner/name> | allow-actor <actor-id>
+       aier --version
 
   migrate       apply database migrations (AIER_DATABASE_URL)
   serve         receive webhooks and expose /healthz, /readyz, /metrics
@@ -76,6 +79,10 @@ func main() {
 func run(ctx context.Context, args []string) error {
 	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
 		fmt.Println(usage)
+		return nil
+	}
+	if len(args) == 1 && (args[0] == "-v" || args[0] == "--version" || args[0] == "version") {
+		fmt.Println(version)
 		return nil
 	}
 	if len(args) >= 1 && args[0] == "init-github" {

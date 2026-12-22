@@ -97,6 +97,11 @@ aier worker    # background job processor and container runner
 | `aier serve` | Receive webhooks on `POST /webhooks/linear` and `POST /webhooks/github`; expose `/healthz`, `/readyz`, `/metrics`. |
 | `aier worker` | Run due and recovered jobs in concurrent fast/slow lanes (`AIER_FAST_WORKERS`/`AIER_SLOW_WORKERS`). |
 | `aier report` | Print the pilot outcome summary for the first 20 delegated tickets (`AIER_DATABASE_URL` only). |
+| `aier doctor` | Run preflight checks (DB, migrations, Linear, GitHub, repo, Docker, runner image, disk, network). |
+| `aier check-repo <owner/name>` | Verify auto-merge, branch protection, and workflow permissions on a target repository. |
+| `aier init-github [flags]` | Create a GitHub App via 1-click Manifest flow (`--url`, `--org`, `--out-dir`, `--env-file`). |
+| `aier init-linear [flags]` | Connect a Linear OAuth app and discover its workspace org ID (`--url`, `--env-file`, `--project-id`). |
+| `aier --version` | Print the binary version. |
 | `aier pause <issue>` | Pause a ticket, cancel any running container, disable PR auto-merge, and report in Linear. |
 | `aier resume <issue>` | Resume a paused ticket, re-check the PR head, and re-enable auto-merge. |
 | `aier cancel <issue>` | Stop a ticket permanently (leaves the PR open). |
@@ -176,6 +181,12 @@ Each integration test creates and drops its own schema. Embedded SQL migrations 
 
 ## Documentation
 
+- [First-principles architecture guide](docs/FIRST_PRINCIPLES_ARCHITECTURE.md)
+- [Quickstart: Single hardened VPS](deploy/quickstarts/vps.md)
+- [Quickstart: Named Cloudflare tunnel](deploy/quickstarts/tunnel.md)
+- [Quickstart: Split GCP (Cloud Run + runner VM)](deploy/gcp/README.md)
+- [Upgrading and rollback](deploy/UPGRADE.md)
+- [Changelog](CHANGELOG.md)
 - [Implementation plan](IMPLEMENTATION_PLAN.md)
 - [System design](SYSTEM_DESIGN.md)
 - [Product decisions](PRODUCT_DECISIONS.md)

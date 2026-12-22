@@ -52,6 +52,8 @@ jobs:
           push: true
           tags: ${{ steps.meta_aier.outputs.tags }}
           labels: ${{ steps.meta_aier.outputs.labels }}
+          build-args: |
+            VERSION=${{ github.ref_name }}
           cache-from: type=gha,scope=aier
           cache-to: type=gha,scope=aier,mode=max
 

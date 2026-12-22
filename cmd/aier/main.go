@@ -9,9 +9,11 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -27,7 +29,8 @@ import (
 	"github.com/uttam282005/aier/migrations"
 )
 
-const usage = `usage: aier migrate | serve | worker | report | init-github [flags] | pause|resume|cancel <issue> | pause-all|resume-all [installation-id]
+const usage = `usage: aier migrate | serve | worker | report | doctor | check-repo <owner/name> | init-github [flags] | init-linear [flags]
+       aier pause|resume|cancel <issue> | pause-all|resume-all [installation-id]
        aier setup-linear <org-id> <project-id> | setup-github <gh-inst-id> [inst-id] | map-repo <project-id> <owner/name> | allow-actor <actor-id>
 
   migrate       apply database migrations (AIER_DATABASE_URL)
@@ -41,8 +44,12 @@ const usage = `usage: aier migrate | serve | worker | report | init-github [flag
                 AIER_SCRATCH_DIR, AIER_MAX_TICKET_TOKENS, and AIER_CODEX_AUTH_FILE,
                 default ~/.codex/auth.json)
   report        print pilot outcome summary for the first 20 delegated tickets (AIER_DATABASE_URL only)
+  doctor        run preflight checks (DB, Linear, GitHub, repo, Docker, runner image, disk, network)
+  check-repo    verify auto-merge, branch protection, and workflow permissions on owner/name
   init-github   create a GitHub App via 1-click Manifest flow (no DB required)
                 flags: --url, --org, --name, --out-dir, --env-file, --addr
+  init-linear   connect Linear OAuth app and discover org ID (no DB required)
+                flags: --url, --env-file, --project-id, --addr
   pause         stop a ticket's work and turn off auto-merge on its PR (issue: ENG-12 or its ID)
   resume        continue a paused ticket from its existing change, re-checking the PR head
   cancel        stop a ticket for good
@@ -73,6 +80,15 @@ func run(ctx context.Context, args []string) error {
 	}
 	if len(args) >= 1 && args[0] == "init-github" {
 		return runInitGitHub(ctx, args[1:])
+	}
+	if len(args) >= 1 && args[0] == "init-linear" {
+		return runInitLinear(ctx, args[1:])
+	}
+	if len(args) == 1 && args[0] == "doctor" {
+		return runDoctor(ctx)
+	}
+	if len(args) == 2 && args[0] == "check-repo" {
+		return runCheckRepo(ctx, args[1])
 	}
 	control := len(args) == 2 && (args[0] == "pause" || args[0] == "resume" || args[0] == "cancel")
 	installControl := (len(args) == 1 || len(args) == 2) && (args[0] == "pause-all" || args[0] == "resume-all")
@@ -166,7 +182,14 @@ func run(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		if n, serr := runner.SweepOrphanScratchDirs(os.Getenv("AIER_SCRATCH_DIR"), time.Hour); serr != nil {
+		scratchDir := os.Getenv("AIER_SCRATCH_DIR")
+		if _, warn := runner.ValidateScratchDir(scratchDir); warn != "" {
+			log.Warn("scratch dir check", "warning", warn)
+		}
+		if os.Getenv("AIER_RUNNER_NETWORK") == "" {
+			log.Warn("AIER_RUNNER_NETWORK is unset; runner containers will use default Docker bridge (run `sudo deploy/runner/setup-egress.sh --apply` and set AIER_RUNNER_NETWORK=aier-runner-egress)")
+		}
+		if n, serr := runner.SweepOrphanScratchDirs(scratchDir, time.Hour); serr != nil {
 			log.Warn("sweep orphan scratch dirs failed", "error", serr)
 		} else if n > 0 {
 			log.Info("swept orphan scratch dirs", "count", n)
@@ -372,6 +395,171 @@ func runInitGitHub(ctx context.Context, args []string) error {
 	fmt.Printf("Install the App on your repository/repositories: %s\n", creds.InstallURL)
 	if *envFile != "" {
 		fmt.Printf("Updated %s with AIER_GITHUB_APP_ID, AIER_GITHUB_PRIVATE_KEY_FILE, and AIER_GITHUB_WEBHOOK_SECRET.\n", *envFile)
+	}
+	return nil
+}
+
+func runInitLinear(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("init-linear", flag.ContinueOnError)
+	publicURL := fs.String("url", "", "public base HTTPS URL (e.g. https://aier.example.com)")
+	envFile := fs.String("env-file", "", "optional .env file to update with AIER_LINEAR_* keys")
+	projectID := fs.String("project-id", "", "optional Linear project ID to register automatically via AIER_DATABASE_URL")
+	addr := fs.String("addr", "127.0.0.1:8788", "local listen address for setup UI")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	res, err := setup.RunLinearServer(ctx, *addr, setup.LinearConfig{
+		PublicURL: *publicURL,
+		EnvFile:   *envFile,
+	})
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Connected Linear workspace %q (org_id=%s)\n", res.OrgName, res.OrgID)
+	if *envFile != "" {
+		fmt.Printf("Updated %s with AIER_LINEAR_CLIENT_ID, AIER_LINEAR_CLIENT_SECRET", *envFile)
+		if res.RefreshToken != "" {
+			fmt.Print(", and AIER_LINEAR_REFRESH_TOKEN")
+		}
+		fmt.Println(".")
+	}
+	if *projectID != "" && res.OrgID != "" && os.Getenv("AIER_DATABASE_URL") != "" {
+		db, err := openDB()
+		if err != nil {
+			return err
+		}
+		defer db.Close()
+		instID, connID, err := (store.Store{DB: db}).SetupLinear(ctx, res.OrgID, *projectID)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("Registered installation_id=%s connection_id=%s project_id=%s\n", instID, connID, *projectID)
+	} else if res.OrgID != "" {
+		fmt.Printf("Next step: aier setup-linear %s <project-id>\n", res.OrgID)
+	}
+	return nil
+}
+
+func runCheckRepo(ctx context.Context, repo string) error {
+	gh, _, err := gitHubApp()
+	if err != nil {
+		return err
+	}
+	checks := repoHealthChecks(ctx, gh, repo)
+	out, failed := setup.FormatChecks(checks)
+	fmt.Print(out)
+	if failed {
+		return errors.New("repository check found one or more failing requirements")
+	}
+	return nil
+}
+
+func repoHealthChecks(ctx context.Context, gh *github.App, repo string) []setup.CheckResult {
+	h, err := gh.CheckRepo(ctx, repo)
+	if err != nil {
+		return []setup.CheckResult{{Name: "github.repo(" + repo + ")", Status: setup.StatusFail, Detail: err.Error()}}
+	}
+	var out []setup.CheckResult
+	if h.AutoMergeEnabled {
+		out = append(out, setup.CheckResult{Name: "repo.auto_merge", Status: setup.StatusOK, Detail: repo + " allows auto-merge"})
+	} else {
+		out = append(out, setup.CheckResult{Name: "repo.auto_merge", Status: setup.StatusFail, Detail: fmt.Sprintf("enable 'Allow auto-merge' in GitHub Settings -> General on %s", repo)})
+	}
+	switch {
+	case h.ProtectionCheckNote != "":
+		out = append(out, setup.CheckResult{Name: "repo.branch_protection", Status: setup.StatusWarn, Detail: h.ProtectionCheckNote})
+	case h.BranchProtected && len(h.RequiredChecks) > 0:
+		out = append(out, setup.CheckResult{Name: "repo.branch_protection", Status: setup.StatusOK, Detail: fmt.Sprintf("%s requires checks: %s", h.DefaultBranch, strings.Join(h.RequiredChecks, ", "))})
+	case h.BranchProtected:
+		out = append(out, setup.CheckResult{Name: "repo.branch_protection", Status: setup.StatusWarn, Detail: fmt.Sprintf("%s is protected but has no required status checks listed", h.DefaultBranch)})
+	}
+	if h.WorkflowFilesChecked == 0 {
+		out = append(out, setup.CheckResult{Name: "repo.workflow_permissions", Status: setup.StatusWarn, Detail: "no .github/workflows/*.yml files inspected"})
+	} else if len(h.UnscopedWorkflows) == 0 {
+		out = append(out, setup.CheckResult{Name: "repo.workflow_permissions", Status: setup.StatusOK, Detail: fmt.Sprintf("all %d workflow file(s) declare explicit permissions", h.WorkflowFilesChecked)})
+	} else {
+		out = append(out, setup.CheckResult{Name: "repo.workflow_permissions", Status: setup.StatusWarn, Detail: fmt.Sprintf("add 'permissions: contents: read' to: %s", strings.Join(h.UnscopedWorkflows, ", "))})
+	}
+	return out
+}
+
+func runDoctor(ctx context.Context) error {
+	var checks []setup.CheckResult
+
+	// 1. Database + migrations.
+	db, err := openDB()
+	if err != nil {
+		checks = append(checks, setup.CheckResult{Name: "database", Status: setup.StatusFail, Detail: err.Error()})
+	} else {
+		defer db.Close()
+		if err := db.PingContext(ctx); err != nil {
+			checks = append(checks, setup.CheckResult{Name: "database", Status: setup.StatusFail, Detail: err.Error()})
+		} else {
+			checks = append(checks, setup.CheckResult{Name: "database", Status: setup.StatusOK, Detail: "connected"})
+			var count int
+			if err := db.QueryRowContext(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&count); err != nil {
+				checks = append(checks, setup.CheckResult{Name: "migrations", Status: setup.StatusFail, Detail: "schema_migrations missing; run `aier migrate`"})
+			} else {
+				checks = append(checks, setup.CheckResult{Name: "migrations", Status: setup.StatusOK, Detail: fmt.Sprintf("%d migration(s) applied", count)})
+			}
+		}
+	}
+
+	// 2. Linear credentials.
+	if lc, err := linearClient(); err != nil {
+		checks = append(checks, setup.CheckResult{Name: "linear.auth", Status: setup.StatusFail, Detail: err.Error()})
+	} else if _, err := lc.ReadDelegation(ctx, "doctor-check"); err != nil && strings.Contains(err.Error(), "401") {
+		checks = append(checks, setup.CheckResult{Name: "linear.auth", Status: setup.StatusFail, Detail: err.Error()})
+	} else {
+		checks = append(checks, setup.CheckResult{Name: "linear.auth", Status: setup.StatusOK, Detail: "credentials configured"})
+	}
+
+	// 3. GitHub App + repo checks.
+	if gh, repo, err := gitHubApp(); err != nil {
+		checks = append(checks, setup.CheckResult{Name: "github.app", Status: setup.StatusFail, Detail: err.Error()})
+	} else if _, err := gh.Token(ctx); err != nil {
+		checks = append(checks, setup.CheckResult{Name: "github.app", Status: setup.StatusFail, Detail: err.Error()})
+	} else {
+		checks = append(checks, setup.CheckResult{Name: "github.app", Status: setup.StatusOK, Detail: "minted installation access token"})
+		checks = append(checks, repoHealthChecks(ctx, gh, repo)...)
+	}
+
+	// 4. Docker + runner image.
+	runnerImg := envOr("AIER_RUNNER_IMAGE", "aier-runner:dev")
+	if out, err := exec.CommandContext(ctx, "docker", "info", "--format", "{{.ServerVersion}}").CombinedOutput(); err != nil {
+		checks = append(checks, setup.CheckResult{Name: "docker", Status: setup.StatusFail, Detail: "docker daemon unreachable: " + strings.TrimSpace(string(out))})
+	} else {
+		checks = append(checks, setup.CheckResult{Name: "docker", Status: setup.StatusOK, Detail: "server " + strings.TrimSpace(string(out))})
+		if err := exec.CommandContext(ctx, "docker", "image", "inspect", runnerImg).Run(); err != nil {
+			checks = append(checks, setup.CheckResult{Name: "runner.image", Status: setup.StatusFail, Detail: fmt.Sprintf("image %q not found; run `docker pull %s` or `make runner`", runnerImg, runnerImg)})
+		} else {
+			checks = append(checks, setup.CheckResult{Name: "runner.image", Status: setup.StatusOK, Detail: runnerImg + " present"})
+		}
+	}
+
+	// 5. Runner network.
+	netName := os.Getenv("AIER_RUNNER_NETWORK")
+	if netName == "" {
+		checks = append(checks, setup.CheckResult{Name: "runner.network", Status: setup.StatusWarn, Detail: "AIER_RUNNER_NETWORK unset; run `sudo deploy/runner/setup-egress.sh --apply` for egress isolation"})
+	} else if err := exec.CommandContext(ctx, "docker", "network", "inspect", netName).Run(); err != nil {
+		checks = append(checks, setup.CheckResult{Name: "runner.network", Status: setup.StatusFail, Detail: fmt.Sprintf("network %q not found; run `sudo deploy/runner/setup-egress.sh --apply`", netName)})
+	} else {
+		checks = append(checks, setup.CheckResult{Name: "runner.network", Status: setup.StatusOK, Detail: netName + " exists"})
+	}
+
+	// 6. Scratch dir disk space.
+	scratchDir := os.Getenv("AIER_SCRATCH_DIR")
+	freeBytes, warn := runner.ValidateScratchDir(scratchDir)
+	if warn != "" {
+		checks = append(checks, setup.CheckResult{Name: "scratch_dir", Status: setup.StatusWarn, Detail: warn})
+	} else {
+		checks = append(checks, setup.CheckResult{Name: "scratch_dir", Status: setup.StatusOK, Detail: fmt.Sprintf("%.1f GiB free", float64(freeBytes)/(1<<30))})
+	}
+
+	out, failed := setup.FormatChecks(checks)
+	fmt.Print(out)
+	if failed {
+		return errors.New("doctor found one or more failing checks")
 	}
 	return nil
 }

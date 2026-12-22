@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -205,6 +206,28 @@ func (c Codex) exec(ctx context.Context, dir, prompt, schema string) (string, []
 	}
 	summary, _ := os.ReadFile(filepath.Join(home, "summary.md"))
 	return strings.TrimSpace(string(summary)), events.Bytes(), nil
+}
+
+const minRecommendedScratchBytes = 10 << 30 // 10 GiB
+
+// ValidateScratchDir ensures dir exists (when non-empty) and checks free disk
+// space via Statfs, returning a warning when available space is under 10 GiB.
+func ValidateScratchDir(dir string) (freeBytes uint64, warn string) {
+	target := dir
+	if target == "" {
+		target = os.TempDir()
+	} else if err := os.MkdirAll(target, 0o700); err != nil {
+		return 0, fmt.Sprintf("could not create AIER_SCRATCH_DIR %q: %v", target, err)
+	}
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(target, &st); err != nil {
+		return 0, fmt.Sprintf("could not check free disk space on %q: %v", target, err)
+	}
+	freeBytes = st.Bavail * uint64(st.Bsize)
+	if freeBytes < minRecommendedScratchBytes {
+		return freeBytes, fmt.Sprintf("scratch dir %q has only %.1f GiB free (< 10 GiB recommended; set AIER_SCRATCH_DIR to a disk-backed path)", target, float64(freeBytes)/(1<<30))
+	}
+	return freeBytes, ""
 }
 
 // SweepOrphanScratchDirs removes stale aier-agent-home-* and aier-attempt-*

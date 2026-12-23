@@ -189,23 +189,28 @@ func TestParseIssueCommentFollowUp(t *testing.T) {
 		wantOK bool
 	}{
 		{
-			name:   "PR comment mentioning @aier",
-			body:   `{"action":"created","installation":{"id":7},"repository":{"full_name":"o/r"},"issue":{"number":18,"pull_request":{}},"comment":{"id":99,"body":"@aier create a separate system-design file","user":{"login":"alice","type":"User"}}}`,
+			name:   "PR comment invoking /aier",
+			body:   `{"action":"created","installation":{"id":7},"repository":{"full_name":"o/r"},"issue":{"number":18,"pull_request":{}},"comment":{"id":99,"body":"/aier create a separate system-design file","user":{"login":"alice","type":"User"}}}`,
 			wantOK: true,
 		},
 		{
-			name:   "PR comment without mention",
+			name:   "PR comment without invocation",
 			body:   `{"action":"created","installation":{"id":7},"repository":{"full_name":"o/r"},"issue":{"number":18,"pull_request":{}},"comment":{"id":100,"body":"looks good","user":{"login":"alice","type":"User"}}}`,
 			wantOK: false,
 		},
 		{
-			name:   "plain issue comment mentioning @aier",
-			body:   `{"action":"created","installation":{"id":7},"repository":{"full_name":"o/r"},"issue":{"number":18},"comment":{"id":101,"body":"@aier hi","user":{"login":"alice","type":"User"}}}`,
+			name:   "PR comment mentioning @aier does not trigger",
+			body:   `{"action":"created","installation":{"id":7},"repository":{"full_name":"o/r"},"issue":{"number":18,"pull_request":{}},"comment":{"id":103,"body":"@aier hi","user":{"login":"alice","type":"User"}}}`,
 			wantOK: false,
 		},
 		{
-			name:   "bot PR comment mentioning @aier",
-			body:   `{"action":"created","installation":{"id":7},"repository":{"full_name":"o/r"},"issue":{"number":18,"pull_request":{}},"comment":{"id":102,"body":"@aier preview ready","user":{"login":"vercel[bot]","type":"Bot"}}}`,
+			name:   "plain issue comment invoking /aier",
+			body:   `{"action":"created","installation":{"id":7},"repository":{"full_name":"o/r"},"issue":{"number":18},"comment":{"id":101,"body":"/aier hi","user":{"login":"alice","type":"User"}}}`,
+			wantOK: false,
+		},
+		{
+			name:   "bot PR comment invoking /aier",
+			body:   `{"action":"created","installation":{"id":7},"repository":{"full_name":"o/r"},"issue":{"number":18,"pull_request":{}},"comment":{"id":102,"body":"/aier preview ready","user":{"login":"vercel[bot]","type":"Bot"}}}`,
 			wantOK: false,
 		},
 	}

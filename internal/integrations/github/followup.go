@@ -69,7 +69,7 @@ func parseIssueComment(raw []byte) (f FollowUpEvent, ok bool, err error) {
 	body := strings.TrimSpace(e.Comment.Body)
 	if e.Action != "created" || e.Issue.PullRequest == nil ||
 		e.Comment.User.Type == "Bot" || strings.HasSuffix(e.Comment.User.Login, "[bot]") ||
-		!strings.Contains(strings.ToLower(body), "@aier") {
+		!mentionsAier(body) {
 		return f, false, nil
 	}
 	f = FollowUpEvent{
@@ -85,6 +85,17 @@ func parseIssueComment(raw []byte) (f FollowUpEvent, ok bool, err error) {
 		return FollowUpEvent{}, false, fmt.Errorf("incomplete GitHub issue_comment event")
 	}
 	return f, true, nil
+}
+
+// mentionsAier reports whether a PR conversation comment invokes the agent via
+// `/aier` (preferred, avoids tagging real GitHub users named @aier).
+func mentionsAier(body string) bool {
+	for _, field := range strings.Fields(strings.ToLower(body)) {
+		if field == "/aier" || strings.HasPrefix(field, "/aier:") {
+			return true
+		}
+	}
+	return false
 }
 
 func parseCheckRunFailure(raw []byte) (f FollowUpEvent, ok bool, err error) {

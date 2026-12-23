@@ -50,8 +50,8 @@ func TestBuildManifest(t *testing.T) {
 			t.Errorf("permission %s = %q, want %q", k, m.DefaultPermissions[k], v)
 		}
 	}
-	if len(m.DefaultEvents) != 4 {
-		t.Fatalf("expected 4 events, got %v", m.DefaultEvents)
+	if len(m.DefaultEvents) != 5 {
+		t.Fatalf("expected 5 events, got %v", m.DefaultEvents)
 	}
 }
 

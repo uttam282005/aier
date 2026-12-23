@@ -79,6 +79,7 @@ func BuildManifest(cfg ManifestConfig) ([]byte, error) {
 			"check_run",
 			"pull_request_review",
 			"pull_request_review_comment",
+			"issue_comment",
 		},
 	}
 	return json.Marshal(m)

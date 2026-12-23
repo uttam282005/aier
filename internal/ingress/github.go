@@ -35,7 +35,7 @@ func GitHub(
 		}
 		event := r.Header.Get("X-GitHub-Event")
 		log := log.With("delivery", deliveryID, "event", event)
-		if event == "check_run" || event == "pull_request_review_comment" || event == "pull_request_review" {
+		if event == "check_run" || event == "pull_request_review_comment" || event == "pull_request_review" || event == "issue_comment" {
 			if len(onFollowUp) == 0 || onFollowUp[0] == nil {
 				return
 			}

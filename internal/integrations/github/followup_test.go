@@ -181,3 +181,46 @@ func TestGetReviewStatusAndRequestReviewers(t *testing.T) {
 		t.Fatalf("requested = %v; want [alice bob]", requested)
 	}
 }
+
+func TestParseIssueCommentFollowUp(t *testing.T) {
+	cases := []struct {
+		name   string
+		body   string
+		wantOK bool
+	}{
+		{
+			name:   "PR comment mentioning @aier",
+			body:   `{"action":"created","installation":{"id":7},"repository":{"full_name":"o/r"},"issue":{"number":18,"pull_request":{}},"comment":{"id":99,"body":"@aier create a separate system-design file","user":{"login":"alice","type":"User"}}}`,
+			wantOK: true,
+		},
+		{
+			name:   "PR comment without mention",
+			body:   `{"action":"created","installation":{"id":7},"repository":{"full_name":"o/r"},"issue":{"number":18,"pull_request":{}},"comment":{"id":100,"body":"looks good","user":{"login":"alice","type":"User"}}}`,
+			wantOK: false,
+		},
+		{
+			name:   "plain issue comment mentioning @aier",
+			body:   `{"action":"created","installation":{"id":7},"repository":{"full_name":"o/r"},"issue":{"number":18},"comment":{"id":101,"body":"@aier hi","user":{"login":"alice","type":"User"}}}`,
+			wantOK: false,
+		},
+		{
+			name:   "bot PR comment mentioning @aier",
+			body:   `{"action":"created","installation":{"id":7},"repository":{"full_name":"o/r"},"issue":{"number":18,"pull_request":{}},"comment":{"id":102,"body":"@aier preview ready","user":{"login":"vercel[bot]","type":"Bot"}}}`,
+			wantOK: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f, ok, err := ParseFollowUpEvent("issue_comment", []byte(tc.body))
+			if err != nil {
+				t.Fatalf("err=%v", err)
+			}
+			if ok != tc.wantOK {
+				t.Fatalf("ok=%t, want %t (f=%+v)", ok, tc.wantOK, f)
+			}
+			if ok && (f.Kind != "review_fix" || f.PRNumber != 18 || f.ExternalID != "ic:99" || f.CommentID != 0) {
+				t.Fatalf("unexpected follow-up: %+v", f)
+			}
+		})
+	}
+}

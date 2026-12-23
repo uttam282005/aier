@@ -34,9 +34,57 @@ func ParseFollowUpEvent(event string, raw []byte) (f FollowUpEvent, ok bool, err
 		return parseReviewComment(raw)
 	case "pull_request_review":
 		return parsePullRequestReview(raw)
+	case "issue_comment":
+		return parseIssueComment(raw)
 	default:
 		return f, false, nil
 	}
+}
+
+func parseIssueComment(raw []byte) (f FollowUpEvent, ok bool, err error) {
+	var e struct {
+		Action  string `json:"action"`
+		Comment struct {
+			ID   int64  `json:"id"`
+			Body string `json:"body"`
+			User struct {
+				Login string `json:"login"`
+				Type  string `json:"type"`
+			} `json:"user"`
+		} `json:"comment"`
+		Issue struct {
+			Number      int       `json:"number"`
+			PullRequest *struct{} `json:"pull_request"`
+		} `json:"issue"`
+		Repository struct {
+			FullName string `json:"full_name"`
+		} `json:"repository"`
+		Installation struct {
+			ID json.Number `json:"id"`
+		} `json:"installation"`
+	}
+	if err := json.Unmarshal(raw, &e); err != nil {
+		return f, false, err
+	}
+	body := strings.TrimSpace(e.Comment.Body)
+	if e.Action != "created" || e.Issue.PullRequest == nil ||
+		e.Comment.User.Type == "Bot" || strings.HasSuffix(e.Comment.User.Login, "[bot]") ||
+		!strings.Contains(strings.ToLower(body), "@aier") {
+		return f, false, nil
+	}
+	f = FollowUpEvent{
+		InstallationID: e.Installation.ID.String(),
+		Repository:     e.Repository.FullName,
+		Kind:           "review_fix",
+		ExternalID:     "ic:" + strconv.FormatInt(e.Comment.ID, 10),
+		PRNumber:       e.Issue.Number,
+		Author:         e.Comment.User.Login,
+		Context:        body,
+	}
+	if f.InstallationID == "" || f.Repository == "" || e.Issue.Number == 0 || e.Comment.ID == 0 {
+		return FollowUpEvent{}, false, fmt.Errorf("incomplete GitHub issue_comment event")
+	}
+	return f, true, nil
 }
 
 func parseCheckRunFailure(raw []byte) (f FollowUpEvent, ok bool, err error) {

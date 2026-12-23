@@ -77,7 +77,7 @@ func (a *Intake) followUp(ctx context.Context, job store.Job, p store.SessionPar
 	if err != nil {
 		return err
 	}
-	dir, err := os.MkdirTemp("", "aier-followup-")
+	dir, err := os.MkdirTemp(os.Getenv("AIER_SCRATCH_DIR"), "aier-followup-")
 	if err != nil {
 		return err
 	}

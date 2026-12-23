@@ -52,6 +52,7 @@ User=aier
 Group=aier
 EnvironmentFile=/etc/aier/worker.env
 Environment=AIER_SCRATCH_DIR=$SCRATCH_DIR
+Environment=TMPDIR=$SCRATCH_DIR
 Environment=AIER_RUNNER_IMAGE=$RUNNER_IMAGE
 Environment=AIER_RUNNER_NETWORK=aier-runner-egress
 ExecStart=/usr/local/bin/aier worker

@@ -102,7 +102,7 @@ func (a *Intake) plan(ctx context.Context, job store.Job, p store.SessionParams)
 			return err
 		}
 	}
-	dir, err := os.MkdirTemp("", "aier-plan-")
+	dir, err := os.MkdirTemp(os.Getenv("AIER_SCRATCH_DIR"), "aier-plan-")
 	if err != nil {
 		return err
 	}
@@ -161,7 +161,7 @@ func (a *Intake) attempt(ctx context.Context, job store.Job, p store.SessionPara
 	if err := a.linear(p.ConnectionID).Think(ctx, p.SessionID, "Working on "+issue.Identifier+": the coding agent is making the change."); err != nil {
 		return err
 	}
-	dir, err := os.MkdirTemp("", "aier-attempt-")
+	dir, err := os.MkdirTemp(os.Getenv("AIER_SCRATCH_DIR"), "aier-attempt-")
 	if err != nil {
 		return err
 	}
@@ -208,7 +208,7 @@ func (a *Intake) publish(ctx context.Context, job store.Job, p store.SessionPara
 	if err != nil {
 		return err
 	}
-	dir, err := os.MkdirTemp("", "aier-publish-")
+	dir, err := os.MkdirTemp(os.Getenv("AIER_SCRATCH_DIR"), "aier-publish-")
 	if err != nil {
 		return err
 	}

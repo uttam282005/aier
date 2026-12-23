@@ -22,7 +22,17 @@ fi
 apt-get update
 apt-get install -y --no-install-recommends ca-certificates curl git iptables docker.io
 
+# Use public DNS so runner containers resolve external hosts without reaching
+# GCP's link-local DNS/metadata IP (169.254.169.254), which setup-egress drops.
+mkdir -p /etc/docker
+if [[ ! -f /etc/docker/daemon.json ]]; then
+  cat >/etc/docker/daemon.json <<'JSON'
+{"dns": ["8.8.8.8", "1.1.1.1"]}
+JSON
+fi
+
 systemctl enable --now docker
+systemctl restart docker
 
 if ! id -u aier >/dev/null 2>&1; then
   useradd --system --home-dir /var/lib/aier --create-home --shell /usr/sbin/nologin aier

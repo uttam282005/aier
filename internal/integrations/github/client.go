@@ -32,11 +32,13 @@ type App struct {
 	InstallationID string
 	API            string // https://api.github.com
 	HTTP           *http.Client
+	MirrorDir      string // optional host directory holding per-repo bare git mirrors
 
 	mu                sync.Mutex
 	token             string
 	expires           time.Time
 	botName, botEmail string
+	mirrorMu          map[string]*sync.Mutex
 }
 
 // ParseKey reads the PEM private key GitHub issues for an App.

@@ -133,6 +133,7 @@ aier worker    # background job processor and container runner
 | `OPENAI_API_KEY` | Optional (recommended) | — | Passed to runner containers via env (never argv or `auth.json`) to avoid rotating OAuth tokens |
 | `AIER_RUNNER_NETWORK` | Optional | — | Docker network name for egress-restricted runner containers |
 | `AIER_SCRATCH_DIR` | Optional | OS temp dir | Disk-backed parent dir for per-attempt scratch homes (stale dirs `>1h` swept on worker start) |
+| `AIER_GIT_MIRROR_DIR` | Optional | — | Host directory holding per-repo bare git mirrors for fast local `--depth 1` checkouts |
 | `AIER_MAX_TICKET_TOKENS` | Optional | `0` (unlimited) | Per-ticket token cap enforced before follow-up coding attempts |
 | `AIER_CODEX_AUTH_FILE` | `worker` | `~/.codex/auth.json` | Fallback credential copied per attempt when `OPENAI_API_KEY` is unset |
 

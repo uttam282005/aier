@@ -9,14 +9,26 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
 // Checkout fetches ref ("HEAD" for the default branch, or a commit SHA) of
 // repo into a new git repository at dir and returns the commit SHA. The token
 // is never written to dir, so the checkout can be handed to an agent.
+// When MirrorDir is set, it maintains a host-side bare mirror and materializes
+// a self-contained checkout via local file:// --depth 1 fetch (never mounting
+// the mirror or sharing hardlinked inodes with the container).
 func (a *App) Checkout(ctx context.Context, repo, dir, ref string) (string, error) {
+	if a.MirrorDir != "" {
+		auth, err := a.gitAuth(ctx)
+		if err != nil {
+			return "", err
+		}
+		return a.checkoutViaMirror(ctx, repo, "https://github.com/"+repo+".git", dir, ref, auth)
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
@@ -37,6 +49,79 @@ func (a *App) Checkout(ctx context.Context, repo, dir, ref string) (string, erro
 		return "", err
 	}
 	return git(ctx, dir, nil, "rev-parse", "HEAD")
+}
+
+func (a *App) lockMirror(repo string) *sync.Mutex {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.mirrorMu == nil {
+		a.mirrorMu = make(map[string]*sync.Mutex)
+	}
+	m := a.mirrorMu[repo]
+	if m == nil {
+		m = &sync.Mutex{}
+		a.mirrorMu[repo] = m
+	}
+	return m
+}
+
+func (a *App) checkoutViaMirror(ctx context.Context, repo, remoteURL, dir, ref string, auth []string) (string, error) {
+	mirrorPath := filepath.Join(a.MirrorDir, strings.ReplaceAll(repo, "/", "__")+".git")
+	mu := a.lockMirror(repo)
+	mu.Lock()
+	sha, err := ensureMirror(ctx, a.MirrorDir, mirrorPath, remoteURL, ref, auth)
+	mu.Unlock()
+	if err != nil {
+		return "", err
+	}
+
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	if _, err := git(ctx, dir, nil, "init", "-q"); err != nil {
+		return "", err
+	}
+	// Keep origin pointing at remoteURL so Push works unchanged.
+	if _, err := git(ctx, dir, nil, "remote", "add", "origin", remoteURL); err != nil {
+		return "", err
+	}
+	// Local file:// fetch copies objects with zero network transfer, zero
+	// shared inodes, and a 100% self-contained .git directory for Docker.
+	if _, err := git(ctx, dir, nil, "fetch", "-q", "--depth", "1", "file://"+mirrorPath, sha); err != nil {
+		return "", err
+	}
+	if _, err := git(ctx, dir, nil, "checkout", "-q", "FETCH_HEAD"); err != nil {
+		return "", err
+	}
+	return git(ctx, dir, nil, "rev-parse", "HEAD")
+}
+
+func ensureMirror(ctx context.Context, mirrorDir, mirrorPath, remoteURL, ref string, auth []string) (string, error) {
+	if _, err := os.Stat(filepath.Join(mirrorPath, "HEAD")); err != nil {
+		if err := os.MkdirAll(mirrorDir, 0o700); err != nil {
+			return "", err
+		}
+		// Remove any partial directory left by a prior interrupted clone.
+		_ = os.RemoveAll(mirrorPath)
+		if _, err := git(ctx, mirrorDir, auth, "clone", "--bare", "-q", remoteURL, mirrorPath); err != nil {
+			_ = os.RemoveAll(mirrorPath)
+			return "", err
+		}
+	} else {
+		if _, err := git(ctx, mirrorPath, auth, "fetch", "-q", "--prune", "origin", "+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*"); err != nil {
+			return "", err
+		}
+	}
+	if ref == "" || ref == "HEAD" {
+		return git(ctx, mirrorPath, nil, "rev-parse", "HEAD")
+	}
+	// If ref is a PR commit SHA not yet on any advertised branch, fetch it directly.
+	if _, err := git(ctx, mirrorPath, nil, "cat-file", "-e", ref+"^{commit}"); err != nil {
+		if _, err := git(ctx, mirrorPath, auth, "fetch", "-q", "origin", ref); err != nil {
+			return "", err
+		}
+	}
+	return git(ctx, mirrorPath, nil, "rev-parse", ref+"^{commit}")
 }
 
 // Commit applies patch to the checkout at dir and commits it as the App's bot

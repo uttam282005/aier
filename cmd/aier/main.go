@@ -44,8 +44,8 @@ const usage = `usage: aier migrate | serve | worker | report | doctor | check-re
                 AIER_FAST_WORKERS, default 2, AIER_SLOW_WORKERS, default 2,
                 AIER_RUNNER_IMAGE, default aier-runner:dev, optional OPENAI_API_KEY
                 (preferred over AIER_CODEX_AUTH_FILE), AIER_RUNNER_NETWORK,
-                AIER_SCRATCH_DIR, AIER_MAX_TICKET_TOKENS, and AIER_CODEX_AUTH_FILE,
-                default ~/.codex/auth.json)
+                AIER_SCRATCH_DIR, AIER_GIT_MIRROR_DIR, AIER_MAX_TICKET_TOKENS,
+                and AIER_CODEX_AUTH_FILE, default ~/.codex/auth.json)
   report        print pilot outcome summary for the first 20 delegated tickets (AIER_DATABASE_URL only)
   doctor        run preflight checks (DB, Linear, GitHub, repo, Docker, runner image, disk, network)
   check-repo    verify auto-merge, branch protection, and workflow permissions on owner/name
@@ -274,8 +274,14 @@ func gitHubApp() (*github.App, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	return &github.App{ID: vars["AIER_GITHUB_APP_ID"], Key: key, InstallationID: vars["AIER_GITHUB_INSTALLATION_ID"],
-		API: "https://api.github.com", HTTP: &http.Client{Timeout: 20 * time.Second}}, vars["AIER_GITHUB_REPOSITORY"], nil
+	return &github.App{
+		ID:             vars["AIER_GITHUB_APP_ID"],
+		Key:            key,
+		InstallationID: vars["AIER_GITHUB_INSTALLATION_ID"],
+		API:            "https://api.github.com",
+		HTTP:           &http.Client{Timeout: 20 * time.Second},
+		MirrorDir:      os.Getenv("AIER_GIT_MIRROR_DIR"),
+	}, vars["AIER_GITHUB_REPOSITORY"], nil
 }
 
 func envOr(name, fallback string) string {

@@ -78,6 +78,6 @@ func isRevokedTokenErr(err error) bool {
 	if errors.Is(err, ErrRevoked) {
 		return true
 	}
-	var ae *apiError
-	return errors.As(err, &ae) && (ae.Code == http.StatusForbidden || ae.Code == http.StatusNotFound)
+	ae, ok := errors.AsType[*apiError](err)
+	return ok && (ae.Code == http.StatusForbidden || ae.Code == http.StatusNotFound)
 }

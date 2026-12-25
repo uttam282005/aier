@@ -12,7 +12,7 @@ import (
 
 func TestMigrations(t *testing.T) {
 	db := emptySchema(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 
 	// Force a failure on the last CREATE TABLE in the first migration.
@@ -33,10 +33,10 @@ func TestMigrations(t *testing.T) {
 	}
 
 	results := make(chan error, 2)
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		go func() { results <- migrations.Apply(ctx, db) }()
 	}
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		if err := <-results; err != nil {
 			t.Error(err)
 		}
@@ -65,8 +65,7 @@ func TestMigrations(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, err := db.ExecContext(ctx, addRef, connection)
-		var pgErr *pq.Error
-		if !errors.As(err, &pgErr) || pgErr.Code != "23505" {
+		if pgErr, ok := errors.AsType[*pq.Error](err); !ok || pgErr.Code != "23505" {
 			t.Fatalf("expected a duplicate-key error within one connection, got %v", err)
 		}
 	}

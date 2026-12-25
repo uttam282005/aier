@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -285,10 +286,7 @@ func gitHubApp() (*github.App, string, error) {
 }
 
 func envOr(name, fallback string) string {
-	if v := os.Getenv(name); v != "" {
-		return v
-	}
-	return fallback
+	return cmp.Or(os.Getenv(name), fallback)
 }
 
 func openDB() (*sql.DB, error) {

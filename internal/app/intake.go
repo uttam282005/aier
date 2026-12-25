@@ -101,11 +101,9 @@ func (a *Intake) ReceiveLinearSession(ctx context.Context, connectionID, deliver
 	if err != nil || jobID == "" {
 		return err
 	}
-	a.wg.Add(1)
-	go func() {
-		defer a.wg.Done()
+	a.wg.Go(func() {
 		a.RunJob(jobID)
-	}()
+	})
 	return nil
 }
 
@@ -215,16 +213,13 @@ const maxRetryDelay = 10 * time.Minute
 
 func retryDelay(attempts int, err error) time.Duration {
 	delay := backoff(attempts)
-	var rl interface{ RetryAfter() time.Duration }
-	if errors.As(err, &rl) {
-		if d := rl.RetryAfter(); d > delay {
-			delay = d
-		}
+	if rl, ok := errors.AsType[interface {
+		error
+		RetryAfter() time.Duration
+	}](err); ok {
+		delay = max(delay, rl.RetryAfter())
 	}
-	if delay > maxRetryDelay {
-		delay = maxRetryDelay
-	}
-	return delay
+	return min(delay, maxRetryDelay)
 }
 
 // postOnce posts body to Linear via post, checking Posted first on retries so

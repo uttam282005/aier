@@ -112,7 +112,7 @@ func (f *fakeLinear) postCount() int {
 
 func TestLinearIntake(t *testing.T) {
 	db := emptySchema(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	if err := migrations.Apply(ctx, db); err != nil {
 		t.Fatal(err)
 	}
@@ -179,11 +179,9 @@ func TestLinearIntake(t *testing.T) {
 		var wg sync.WaitGroup
 		errs := make(chan error, 10)
 		for range 10 {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
+			wg.Go(func() {
 				errs <- intake.ReceiveLinearSession(ctx, conn1, "delivery-1", e)
-			}()
+			})
 		}
 		wg.Wait()
 		intake.Wait()

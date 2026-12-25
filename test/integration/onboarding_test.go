@@ -1,7 +1,6 @@
 package integration_test
 
 import (
-	"context"
 	"testing"
 
 	"github.com/uttam282005/aier/internal/store"
@@ -11,7 +10,7 @@ import (
 func TestOnboardingHelpers(t *testing.T) {
 	db := emptySchema(t)
 	s := store.Store{DB: db}
-	ctx := context.Background()
+	ctx := t.Context()
 	if err := migrations.Apply(ctx, db); err != nil {
 		t.Fatalf("apply migrations: %v", err)
 	}

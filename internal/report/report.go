@@ -6,7 +6,8 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 )
 
@@ -325,11 +326,7 @@ func FormatPilotSummary(outcomes []TicketOutcome) string {
 	total := len(outcomes)
 	redirectDetail := ""
 	if redirected > 0 {
-		keys := make([]string, 0, len(redirectedByScope))
-		for k := range redirectedByScope {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
+		keys := slices.Sorted(maps.Keys(redirectedByScope))
 		parts := make([]string, 0, len(keys))
 		for _, k := range keys {
 			parts = append(parts, fmt.Sprintf("%s=%d", k, redirectedByScope[k]))

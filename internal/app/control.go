@@ -59,7 +59,7 @@ var (
 func ClassifyConsequential(patch string) (kind, reason string, ok bool) {
 	var file string
 	var isMigration, isSensitive bool
-	for _, line := range strings.Split(patch, "\n") {
+	for line := range strings.SplitSeq(patch, "\n") {
 		if strings.HasPrefix(line, "diff --git ") {
 			file, isMigration, isSensitive = "", false, false
 			fields := strings.Fields(line)
@@ -77,8 +77,7 @@ func ClassifyConsequential(patch string) (kind, reason string, ok bool) {
 		if file == "" {
 			continue
 		}
-		if strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++ ") {
-			added := strings.TrimPrefix(line, "+")
+		if added, ok := strings.CutPrefix(line, "+"); ok && !strings.HasPrefix(line, "+++ ") {
 			sqlLine := stripSQLComment(added)
 			if m := reAccessSQL.FindString(sqlLine); m != "" {
 				return "access_change", fmt.Sprintf("change in %s modifies access controls (%s)", file, strings.TrimSpace(m)), true
@@ -92,10 +91,12 @@ func ClassifyConsequential(patch string) (kind, reason string, ok bool) {
 				}
 			}
 		}
-		if isSensitive && strings.HasPrefix(line, "-") && !strings.HasPrefix(line, "--- ") {
-			removed := strings.TrimSpace(strings.TrimPrefix(line, "-"))
-			if removed != "" && !strings.HasPrefix(removed, "--") && !strings.HasPrefix(removed, "//") && !strings.HasPrefix(removed, "#") {
-				return "breaking_or_access_change", fmt.Sprintf("change removes lines from sensitive file %s", file), true
+		if isSensitive && !strings.HasPrefix(line, "--- ") {
+			if rest, ok := strings.CutPrefix(line, "-"); ok {
+				removed := strings.TrimSpace(rest)
+				if removed != "" && !strings.HasPrefix(removed, "--") && !strings.HasPrefix(removed, "//") && !strings.HasPrefix(removed, "#") {
+					return "breaking_or_access_change", fmt.Sprintf("change removes lines from sensitive file %s", file), true
+				}
 			}
 		}
 	}
@@ -103,10 +104,8 @@ func ClassifyConsequential(patch string) (kind, reason string, ok bool) {
 }
 
 func stripSQLComment(s string) string {
-	if i := strings.Index(s, "--"); i >= 0 {
-		return s[:i]
-	}
-	return s
+	before, _, _ := strings.Cut(s, "--")
+	return before
 }
 
 func shortSHA(sha string) string {

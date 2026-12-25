@@ -43,8 +43,7 @@ func (a *App) CheckRepo(ctx context.Context, repo string) (RepoHealth, error) {
 		} `json:"required_status_checks"`
 	}
 	if err := a.rest(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/branches/%s/protection", repo, r.DefaultBranch), nil, &prot); err != nil {
-		var ae *apiError
-		if errors.As(err, &ae) && (ae.Code == http.StatusNotFound || ae.Code == http.StatusForbidden) {
+		if ae, ok := errors.AsType[*apiError](err); ok && (ae.Code == http.StatusNotFound || ae.Code == http.StatusForbidden) {
 			h.ProtectionCheckNote = fmt.Sprintf("could not confirm branch protection (%s); verify required CI checks on %s", ae.Status, r.DefaultBranch)
 		} else {
 			return h, err

@@ -1,7 +1,6 @@
 package linear_test
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -45,7 +44,7 @@ func TestAcknowledge(t *testing.T) {
 				w.Write([]byte(tc.reply))
 			}))
 			defer srv.Close()
-			err := linear.Client{Token: "tok", Endpoint: srv.URL, HTTP: srv.Client()}.Acknowledge(context.Background(), "session-1")
+			err := linear.Client{Token: "tok", Endpoint: srv.URL, HTTP: srv.Client()}.Acknowledge(t.Context(), "session-1")
 			if (err != nil) != tc.wantErr {
 				t.Errorf("Acknowledge = %v, want error %t", err, tc.wantErr)
 			}
@@ -61,7 +60,7 @@ func replying(t *testing.T, reply string) linear.Client {
 }
 
 func TestReadDelegation(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	d, err := replying(t, `{"data":{"viewer":{"id":"app"},"issue":{"delegate":{"id":"app"},"project":{"id":"p"}}}}`).ReadDelegation(ctx, "i")
 	if err != nil || !d.Delegated() || d.ProjectID != "p" {
 		t.Fatalf("delegated issue = %+v, %v", d, err)
@@ -103,7 +102,7 @@ func TestPosted(t *testing.T) {
 		if strings.Contains(tc.reply, "pull/3") {
 			marker = "https://github.com/o/r/pull/3"
 		}
-		got, err := replying(t, tc.reply).Posted(context.Background(), "s", marker)
+		got, err := replying(t, tc.reply).Posted(t.Context(), "s", marker)
 		if err != nil || got != tc.want {
 			t.Errorf("Posted(%s) = %t, %v; want %t", tc.reply, got, err, tc.want)
 		}
@@ -130,7 +129,7 @@ func TestPosted(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := linear.Client{Token: "tok", Endpoint: srv.URL, HTTP: srv.Client()}
-	got, err := c.Posted(context.Background(), "s", "pull/9")
+	got, err := c.Posted(t.Context(), "s", "pull/9")
 	if err != nil || !got || calls != 2 {
 		t.Fatalf("paginated Posted = %t, %v (calls=%d); want true, nil, 2", got, err, calls)
 	}
@@ -156,7 +155,7 @@ func TestMoveIssue(t *testing.T) {
 			io.WriteString(w, `{"data":{"issue":{"state":{"type":"`+tc.current+`"},"team":{"states":`+states+`}}}}`)
 		}))
 		c := linear.Client{Token: "tok", Endpoint: srv.URL, HTTP: srv.Client()}
-		if err := c.MoveIssue(context.Background(), "i", "started"); err != nil || updated != tc.want {
+		if err := c.MoveIssue(t.Context(), "i", "started"); err != nil || updated != tc.want {
 			t.Errorf("from %s: updated to %q (%v), want %q", tc.current, updated, err, tc.want)
 		}
 		srv.Close()
@@ -169,7 +168,7 @@ func TestReadActivityActor(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := linear.Client{Token: "tok", Endpoint: srv.URL, HTTP: srv.Client()}
-	id, err := c.ReadActivityActor(context.Background(), "act-1")
+	id, err := c.ReadActivityActor(t.Context(), "act-1")
 	if err != nil || id != "u-42" {
 		t.Fatalf("ReadActivityActor = %q, %v; want u-42, nil", id, err)
 	}
@@ -182,9 +181,11 @@ func TestRateLimitError(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := linear.Client{Token: "tok", Endpoint: srv.URL, HTTP: srv.Client()}
-	err := c.Acknowledge(context.Background(), "s-1")
-	var rl interface{ RetryAfter() time.Duration }
-	if !errors.As(err, &rl) || rl.RetryAfter() != 45*time.Second {
+	err := c.Acknowledge(t.Context(), "s-1")
+	if rl, ok := errors.AsType[interface {
+		error
+		RetryAfter() time.Duration
+	}](err); !ok || rl.RetryAfter() != 45*time.Second {
 		t.Fatalf("expected RetryAfter=45s, got err=%v", err)
 	}
 }

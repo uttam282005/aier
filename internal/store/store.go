@@ -57,8 +57,8 @@ type SessionParams struct {
 	ConnectionID string `json:"connection_id"`
 	SessionID    string `json:"session_id"`
 	IssueID      string `json:"issue_id"`
-	Stop         bool   `json:"stop,omitempty"`          // the follow-up was Linear's stop request
-	Replan       bool   `json:"replan,omitempty"`        // the follow-up restarted planning
+	Stop         bool   `json:"stop,omitzero"`           // the follow-up was Linear's stop request
+	Replan       bool   `json:"replan,omitzero"`         // the follow-up restarted planning
 	AttemptID    string `json:"attempt_id,omitempty"`    // current attempt for publish/watch keys
 	TriggerID    string `json:"trigger_id,omitempty"`    // followup_events.id for CI/review fixes
 	DeliveryID   string `json:"delivery_id,omitempty"`   // source delivery for control/approval audit

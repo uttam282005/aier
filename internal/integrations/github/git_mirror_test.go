@@ -1,7 +1,6 @@
 package github
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"sync"
@@ -10,7 +9,7 @@ import (
 
 func initTestOriginRepo(t *testing.T) (remoteURL, workDir string, firstSHA string) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	base := t.TempDir()
 	bareDir := filepath.Join(base, "origin.git")
 	workDir = filepath.Join(base, "work")
@@ -44,7 +43,7 @@ func initTestOriginRepo(t *testing.T) (remoteURL, workDir string, firstSHA strin
 }
 
 func TestCheckoutViaMirror(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	remoteURL, originWork, firstSHA := initTestOriginRepo(t)
 	mirrorDir := filepath.Join(t.TempDir(), "mirrors")
 	app := &App{MirrorDir: mirrorDir}
@@ -111,9 +110,7 @@ func TestCheckoutViaMirror(t *testing.T) {
 	var wg sync.WaitGroup
 	errs := make(chan error, 4)
 	for i := range 4 {
-		wg.Add(1)
-		go func(idx int) {
-			defer wg.Done()
+		wg.Go(func() {
 			d := filepath.Join(t.TempDir(), "conc")
 			sha, err := app.checkoutViaMirror(ctx, "o/r", remoteURL, d, "HEAD", nil)
 			if err != nil {
@@ -121,9 +118,9 @@ func TestCheckoutViaMirror(t *testing.T) {
 				return
 			}
 			if sha != secondSHA {
-				t.Errorf("worker %d got sha %q, want %q", idx, sha, secondSHA)
+				t.Errorf("worker %d got sha %q, want %q", i, sha, secondSHA)
 			}
-		}(i)
+		})
 	}
 	wg.Wait()
 	close(errs)

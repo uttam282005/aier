@@ -90,7 +90,7 @@ func parseIssueComment(raw []byte) (f FollowUpEvent, ok bool, err error) {
 // mentionsAier reports whether a PR conversation comment invokes the agent via
 // `/aier` (preferred, avoids tagging real GitHub users named @aier).
 func mentionsAier(body string) bool {
-	for _, field := range strings.Fields(strings.ToLower(body)) {
+	for field := range strings.FieldsSeq(strings.ToLower(body)) {
 		if field == "/aier" || strings.HasPrefix(field, "/aier:") {
 			return true
 		}

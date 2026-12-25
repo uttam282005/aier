@@ -29,22 +29,18 @@ func (a *Intake) RunDueExcluding(ctx context.Context, kinds []string) bool {
 func (a *Intake) WorkConcurrent(ctx context.Context, fastWorkers, slowWorkers int) {
 	var wg sync.WaitGroup
 	for range fastWorkers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			a.workLane(ctx, func(ctx context.Context) bool {
 				return a.RunDueExcluding(ctx, store.SlowJobKinds)
 			})
-		}()
+		})
 	}
 	for range slowWorkers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			a.workLane(ctx, func(ctx context.Context) bool {
 				return a.RunDueIn(ctx, store.SlowJobKinds)
 			})
-		}()
+		})
 	}
 	wg.Wait()
 }

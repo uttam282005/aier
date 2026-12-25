@@ -1,5 +1,5 @@
 module github.com/uttam282005/aier
 
-go 1.22
+go 1.27
 
 require github.com/lib/pq v1.12.3

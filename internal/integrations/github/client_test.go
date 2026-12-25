@@ -1,7 +1,6 @@
 package github_test
 
 import (
-	"context"
 	"crypto"
 	"crypto/hmac"
 	"crypto/rand"
@@ -69,7 +68,7 @@ func TestApp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := context.Background()
+	ctx := t.Context()
 	open := `{"number":3,"node_id":"PR_3","html_url":"https://github.com/o/r/pull/3","state":"open","merged_at":null,
 		"merge_commit_sha":"test-merge","auto_merge":null,"mergeable_state":"behind","head":{"sha":"abc"}}`
 	merged := `{"number":3,"node_id":"PR_3","state":"closed","merged_at":"2026-12-18T00:00:00Z",

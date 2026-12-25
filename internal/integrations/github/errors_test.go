@@ -1,7 +1,6 @@
 package github_test
 
 import (
-	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
@@ -43,7 +42,7 @@ func TestRevokedDetectionOnTokenEndpoint(t *testing.T) {
 			defer srv.Close()
 
 			app := &github.App{ID: "12", Key: key, InstallationID: "77", API: srv.URL, HTTP: srv.Client()}
-			_, err := app.Token(context.Background())
+			_, err := app.Token(t.Context())
 			if err == nil {
 				t.Fatal("expected error, got nil")
 			}
@@ -93,7 +92,7 @@ func TestRevokedDetectionOnRESTEndpoint(t *testing.T) {
 			defer srv.Close()
 
 			app := &github.App{ID: "12", Key: key, InstallationID: "77", API: srv.URL, HTTP: srv.Client()}
-			_, err := app.DefaultBranch(context.Background(), "owner/repo")
+			_, err := app.DefaultBranch(t.Context(), "owner/repo")
 			if err == nil {
 				t.Fatal("expected error, got nil")
 			}
@@ -124,9 +123,11 @@ func TestRateLimitRetryAfter(t *testing.T) {
 	defer srv.Close()
 
 	app := &github.App{ID: "12", Key: key, InstallationID: "77", API: srv.URL, HTTP: srv.Client()}
-	_, err = app.DefaultBranch(context.Background(), "owner/repo")
-	var rl interface{ RetryAfter() time.Duration }
-	if !errors.As(err, &rl) || rl.RetryAfter() != 30*time.Second {
+	_, err = app.DefaultBranch(t.Context(), "owner/repo")
+	if rl, ok := errors.AsType[interface {
+		error
+		RetryAfter() time.Duration
+	}](err); !ok || rl.RetryAfter() != 30*time.Second {
 		t.Fatalf("expected RetryAfter=30s, got err=%v", err)
 	}
 }

@@ -1,7 +1,6 @@
 package github
 
 import (
-	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
@@ -109,7 +108,7 @@ func TestReviewThreadAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	app := &App{ID: "1", Key: key, InstallationID: "1", API: srv.URL, HTTP: srv.Client()}
-	ctx := context.Background()
+	ctx := t.Context()
 	if err := app.ReplyToReviewComment(ctx, "o/r", 7, 101, "Fixed in new commit."); err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +165,7 @@ func TestGetReviewStatusAndRequestReviewers(t *testing.T) {
 		t.Fatal(err)
 	}
 	app := &App{ID: "1", Key: key, InstallationID: "1", API: srv.URL, HTTP: srv.Client()}
-	ctx := context.Background()
+	ctx := t.Context()
 	st, err := app.GetReviewStatus(ctx, "o/r", 9)
 	if err != nil {
 		t.Fatal(err)

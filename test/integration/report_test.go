@@ -1,7 +1,6 @@
 package integration_test
 
 import (
-	"context"
 	"math"
 	"os"
 	"path/filepath"
@@ -14,7 +13,7 @@ import (
 
 func TestReportSnapshotPilotAndReconcileSQL(t *testing.T) {
 	db := emptySchema(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	if err := migrations.Apply(ctx, db); err != nil {
 		t.Fatalf("apply migrations: %v", err)
 	}
@@ -195,7 +194,7 @@ func TestReportSnapshotPilotAndReconcileSQL(t *testing.T) {
 		t.Fatalf("read reconcile.sql: %v", err)
 	}
 	var cleaned strings.Builder
-	for _, line := range strings.Split(string(raw), "\n") {
+	for line := range strings.SplitSeq(string(raw), "\n") {
 		if strings.HasPrefix(strings.TrimSpace(line), "--") {
 			continue
 		}
@@ -203,7 +202,7 @@ func TestReportSnapshotPilotAndReconcileSQL(t *testing.T) {
 		cleaned.WriteByte('\n')
 	}
 	ran := 0
-	for _, stmt := range strings.Split(cleaned.String(), ";") {
+	for stmt := range strings.SplitSeq(cleaned.String(), ";") {
 		q := strings.TrimSpace(stmt)
 		if q == "" {
 			continue

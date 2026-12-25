@@ -157,10 +157,8 @@ func TestClientRegistryConcurrentFor(t *testing.T) {
 	const goroutines = 32
 	results := make([]*OAuthTokenSource, goroutines)
 	var wg sync.WaitGroup
-	wg.Add(goroutines)
 	for i := range goroutines {
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for range 10 {
 				if c := reg.For("explicit"); c.Token != "exp-tok" {
 					t.Errorf("explicit token = %q", c.Token)
@@ -179,7 +177,7 @@ func TestClientRegistryConcurrentFor(t *testing.T) {
 				}
 				results[i] = ts
 			}
-		}()
+		})
 	}
 	wg.Wait()
 

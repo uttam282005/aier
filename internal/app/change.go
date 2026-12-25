@@ -423,11 +423,9 @@ func (a *Intake) ReceivePullRequestMerged(ctx context.Context, connectionID, del
 	if err != nil || jobID == "" {
 		return err
 	}
-	a.wg.Add(1)
-	go func() {
-		defer a.wg.Done()
+	a.wg.Go(func() {
 		a.RunJob(jobID)
-	}()
+	})
 	return nil
 }
 

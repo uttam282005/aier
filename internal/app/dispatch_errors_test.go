@@ -30,7 +30,7 @@ func (s *spyLinear) Respond(_ context.Context, sessionID, body string) error {
 
 func TestHandleRevokedErrorNonRevokedAndNoWorkflow(t *testing.T) {
 	a := &Intake{}
-	ctx := context.Background()
+	ctx := t.Context()
 	p := store.SessionParams{SessionID: "sess-1"}
 
 	handled, err := a.handleRevokedError(ctx, store.Job{WorkflowID: "wf-1"}, p, errors.New("temporary 500"))
@@ -77,7 +77,7 @@ func TestHandleRevokedErrorSuspendsWorkflow(t *testing.T) {
 		admin.Close()
 	})
 
-	ctx := context.Background()
+	ctx := t.Context()
 	if err := migrations.Apply(ctx, db); err != nil {
 		t.Fatal(err)
 	}

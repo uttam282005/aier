@@ -225,7 +225,7 @@ func validatePatch(patch, summary string) (result, msg string, blocked bool) {
 // touchesPrivilegedConfig inspects diff headers for CI, workflow, or ownership
 // files that must be routed to maintainer review before publishing.
 func touchesPrivilegedConfig(patch string) (string, bool) {
-	for _, line := range strings.Split(patch, "\n") {
+	for line := range strings.SplitSeq(patch, "\n") {
 		if !strings.HasPrefix(line, "diff --git ") {
 			continue
 		}
@@ -246,8 +246,8 @@ func touchesPrivilegedConfig(patch string) (string, bool) {
 // stripDiffPrefix removes standard (a/, b/) and git mnemonic (c/, i/, w/, o/) diff prefixes.
 func stripDiffPrefix(raw string) string {
 	for _, prefix := range []string{"a/", "b/", "c/", "i/", "w/", "o/"} {
-		if strings.HasPrefix(raw, prefix) {
-			return strings.TrimPrefix(raw, prefix)
+		if rest, ok := strings.CutPrefix(raw, prefix); ok {
+			return rest
 		}
 	}
 	return raw

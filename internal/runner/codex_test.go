@@ -1,7 +1,6 @@
 package runner
 
 import (
-	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -35,12 +34,12 @@ func TestDiffIncludesNewFiles(t *testing.T) {
 	run("add", "-A")
 	run("commit", "-q", "-m", "base")
 
-	if patch, err := diff(context.Background(), dir); err != nil || patch != "" {
+	if patch, err := diff(t.Context(), dir); err != nil || patch != "" {
 		t.Fatalf("untouched checkout: %q %v", patch, err)
 	}
 	os.WriteFile(filepath.Join(dir, "a.go"), []byte("package a\n\nvar V = 1\n"), 0o644)
 	os.WriteFile(filepath.Join(dir, "a_test.go"), []byte("package a\n"), 0o644)
-	patch, err := diff(context.Background(), dir)
+	patch, err := diff(t.Context(), dir)
 	if err != nil || !strings.Contains(patch, "var V = 1") || !strings.Contains(patch, "new file mode") {
 		t.Fatalf("patch missing the edit or the new file: %v\n%s", err, patch)
 	}

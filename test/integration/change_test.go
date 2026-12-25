@@ -260,7 +260,7 @@ func (g *fakeGitHub) pr(branch string) (github.PullRequest, bool) {
 
 func TestTicketToMerge(t *testing.T) {
 	db := emptySchema(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	if err := migrations.Apply(ctx, db); err != nil {
 		t.Fatal(err)
 	}

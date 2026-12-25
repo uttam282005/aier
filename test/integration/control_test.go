@@ -1,7 +1,6 @@
 package integration_test
 
 import (
-	"context"
 	"errors"
 	"io"
 	"log/slog"
@@ -34,7 +33,7 @@ func extractID(t *testing.T, re *regexp.Regexp, text string) string {
 
 func TestApprovalsAndHumanControl(t *testing.T) {
 	db := emptySchema(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	if err := migrations.Apply(ctx, db); err != nil {
 		t.Fatal(err)
 	}

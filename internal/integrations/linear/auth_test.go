@@ -16,7 +16,7 @@ import (
 )
 
 func TestStaticToken(t *testing.T) {
-	tok, err := linear.StaticToken("static-tok").Token(context.Background())
+	tok, err := linear.StaticToken("static-tok").Token(t.Context())
 	if err != nil || tok != "static-tok" {
 		t.Fatalf("StaticToken = %q, %v; want static-tok, nil", tok, err)
 	}
@@ -51,7 +51,7 @@ func TestOAuthTokenSourceClientCredentialsCachingAndExpiry(t *testing.T) {
 		HTTP:         srv.Client(),
 		Now:          func() time.Time { return now },
 	}
-	ctx := context.Background()
+	ctx := t.Context()
 
 	got1, err := ts.Token(ctx)
 	if err != nil || got1 != "tok-1" || calls.Load() != 1 {
@@ -110,7 +110,7 @@ func TestOAuthTokenSourceRefreshRotation(t *testing.T) {
 		HTTP:         srv.Client(),
 		Now:          func() time.Time { return now },
 	}
-	ctx := context.Background()
+	ctx := t.Context()
 
 	tok1, err := ts.Token(ctx)
 	if err != nil || tok1 != "access-1" {
@@ -156,7 +156,7 @@ func TestOAuthTokenSourceRedactsSecretsInErrors(t *testing.T) {
 				Endpoint:     srv.URL,
 				HTTP:         srv.Client(),
 			}
-			_, err := ts.Token(context.Background())
+			_, err := ts.Token(t.Context())
 			if err == nil {
 				t.Fatal("expected error")
 			}
@@ -167,7 +167,7 @@ func TestOAuthTokenSourceRedactsSecretsInErrors(t *testing.T) {
 			}
 		})
 	}
-	if _, err := (&linear.OAuthTokenSource{}).Token(context.Background()); err == nil {
+	if _, err := (&linear.OAuthTokenSource{}).Token(t.Context()); err == nil {
 		t.Fatal("expected error for missing credentials")
 	}
 }
@@ -201,7 +201,7 @@ func TestClientRetriesOnceOn401WithTokenSource(t *testing.T) {
 		HTTP:         oauthSrv.Client(),
 	}
 	c := linear.Client{TokenSource: ts, Endpoint: apiSrv.URL, HTTP: apiSrv.Client()}
-	if err := c.Acknowledge(context.Background(), "s1"); err != nil {
+	if err := c.Acknowledge(t.Context(), "s1"); err != nil {
 		t.Fatalf("Acknowledge = %v, want nil after 401 refresh", err)
 	}
 	if tokenCalls.Load() != 2 || apiCalls.Load() != 2 {
@@ -211,7 +211,7 @@ func TestClientRetriesOnceOn401WithTokenSource(t *testing.T) {
 	// Static Token (TokenSource == nil) must not retry on 401.
 	apiCalls.Store(0)
 	static := linear.Client{Token: "stale", Endpoint: apiSrv.URL, HTTP: apiSrv.Client()}
-	err := static.Acknowledge(context.Background(), "s1")
+	err := static.Acknowledge(t.Context(), "s1")
 	if err == nil || apiCalls.Load() != 1 || errors.Is(err, context.Canceled) {
 		t.Fatalf("static 401: err=%v apiCalls=%d; want single attempt error", err, apiCalls.Load())
 	}
@@ -236,7 +236,7 @@ func TestClientStopsAfterSecond401(t *testing.T) {
 		Endpoint:     oauthSrv.URL,
 		HTTP:         oauthSrv.Client(),
 	}
-	err := linear.Client{TokenSource: ts, Endpoint: apiSrv.URL, HTTP: apiSrv.Client()}.Acknowledge(context.Background(), "s1")
+	err := linear.Client{TokenSource: ts, Endpoint: apiSrv.URL, HTTP: apiSrv.Client()}.Acknowledge(t.Context(), "s1")
 	if err == nil || tokenCalls.Load() != 2 || apiCalls.Load() != 2 {
 		t.Fatalf("err=%v tokenCalls=%d apiCalls=%d; want error after 2 attempts", err, tokenCalls.Load(), apiCalls.Load())
 	}

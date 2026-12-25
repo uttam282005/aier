@@ -1,7 +1,6 @@
 package github_test
 
 import (
-	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/base64"
@@ -28,7 +27,7 @@ func TestCheckRepo(t *testing.T) {
 		"GET /repos/o/r/contents/.github/workflows/lint.yml": `{"encoding":"base64","content":"` + badWF + `"}`,
 	})
 
-	h, err := app.CheckRepo(context.Background(), "o/r")
+	h, err := app.CheckRepo(t.Context(), "o/r")
 	if err != nil {
 		t.Fatalf("CheckRepo: %v", err)
 	}
